@@ -1,0 +1,14 @@
+services:
+  test-management-service:
+    image: autotest-test-management-service:authverify
+  auth-service:
+    image: autotest-auth-service:server-four-character
+  api-gateway:
+    image: autotest-api-gateway:authverify
+  caddy:
+    image: autotest-web:authverify
+    environment:
+      AUTOTEST_DEFAULT_SNI: 210.96.71.206
+      AUTOTEST_SITE_ADDRESS: "localhost, 210.96.71.206"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro

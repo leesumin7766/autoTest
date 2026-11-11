@@ -38,6 +38,19 @@ class AuthIntegrationTest {
         var response=post("login",Map.of("username",name,"password",password,"client","hub"),null);
         assertEquals(200,response.getStatusCode().value());return response.getBody();
     }
+    @Test void passwordLengthOnCreationAndReset() {
+        var access=(String)login("admin-test","isolated-admin-test-password").get("accessToken");
+        var account=Map.of("username","length-test","password","012","displayName","Length test","role","USER");
+        assertEquals(400,post("users",account,access).getStatusCode().value());
+        var valid=new java.util.HashMap<>(account);
+        valid.put("password","0123");
+        var created=post("users",valid,access);
+        assertEquals(201,created.getStatusCode().value());
+        var path="users/"+created.getBody().get("id")+"/password";
+        assertEquals(400,post(path,Map.of("password","abc"),access).getStatusCode().value());
+        assertEquals(204,post(path,Map.of("password","abcd"),access).getStatusCode().value());
+        login("length-test","abcd");
+    }
     @Test void lifecycleAndIsolation() {
         assertNotNull(db.queryForObject("select to_regclass('auth.auth_schema_history')::text",String.class));
         assertNull(db.queryForObject("select to_regclass('public.users')::text",String.class));

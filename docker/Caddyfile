@@ -2,6 +2,7 @@
 # AUTOTEST_SITE_ADDRESS 예: "192.168.0.10" 또는 "autotest.local, 192.168.0.10"
 {
 	admin off
+	default_sni {$AUTOTEST_DEFAULT_SNI:localhost}
 	skip_install_trust
 	servers {
 		timeouts {

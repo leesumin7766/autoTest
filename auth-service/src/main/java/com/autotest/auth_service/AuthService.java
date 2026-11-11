@@ -121,7 +121,7 @@ public class AuthService {
         if(username==null||!username.matches("[A-Za-z0-9._-]{3,64}")||displayName==null||displayName.isBlank()||displayName.length()>100||!List.of("ADMIN","USER").contains(role==null?"":role))throw error(AuthError.AUTH_INVALID_INPUT);
         validatePassword(password);
     }
-    private void validatePassword(String password) { if(password==null||password.length()<12||password.getBytes(StandardCharsets.UTF_8).length>72)throw error(AuthError.AUTH_INVALID_INPUT); }
+    private void validatePassword(String password) { if(password==null||password.codePointCount(0,password.length())<4||password.getBytes(StandardCharsets.UTF_8).length>72)throw error(AuthError.AUTH_INVALID_INPUT); }
     private void validateClient(String client) { if(!"web".equals(client)&&!"hub".equals(client))throw error(AuthError.AUTH_INVALID_INPUT); }
     private String hash(String token) {
         if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))throw error(AuthError.AUTH_REQUIRED);
