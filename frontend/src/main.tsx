@@ -1,4 +1,5 @@
 import { StrictMode } from 'react'
+import { BrowserRouter } from 'react-router-dom'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import '@fontsource/inter/latin-400.css'
@@ -10,6 +11,6 @@ import { AuthGate } from './AuthGate.tsx'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AuthGate />
+    <BrowserRouter><AuthGate /></BrowserRouter>
   </StrictMode>,
 )

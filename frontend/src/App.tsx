@@ -1,5 +1,6 @@
 import { apiFetch as fetch } from './apiFetch'
 import { ExecutorStatus } from './ExecutorStatus'
+import { Wordmark } from './Wordmark'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SavedWorkspaces, type SavedWorkspace } from './SavedWorkspaces'
 import './App.css'
@@ -78,7 +79,7 @@ const workflowPages = [
   ...upcomingPages,
 ]
 
-function App({ memberId }: { memberId: string }) {
+function App({ memberId, sessionControls }: { memberId: string; sessionControls: import('react').ReactNode }) {
   const [page, setPage] = useState('documents')
   const [visited, setVisited] = useState<Set<string>>(() => new Set(['documents']))
   const navigate = (next: string) => { setPage(next); setVisited(current => new Set([...current, next])) }
@@ -344,12 +345,10 @@ function App({ memberId }: { memberId: string }) {
   return (
     <div className="workspace">
       <header className="topbar">
-        <a className="wordmark" href="/" aria-label="AutoTest 홈">
-          <span className="wordmark-mark">A</span>
-          <span>autotest<span className="wordmark-dot">.</span></span>
-        </a>
+        <Wordmark />
         <ExecutorStatus memberId={memberId} />
         <span className="system-state"><span /> {validationLabel}</span>
+        {sessionControls}
       </header>
 
       <div className="app-shell">

@@ -37,3 +37,10 @@ test('incorrect login does not attempt refresh', async () => {
   try { await assert.rejects(apiFetch('/api/auth/login', { method: 'POST' })); assert.equal(calls, 1) }
   finally { globalThis.fetch = original }
 })
+
+test('a temporary refresh service outage preserves the service error', async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async url => new Response('{}', { status: url === '/api/auth/refresh' ? 503 : 401 })
+  try { await assert.rejects(apiFetch('/api/submissions'), error => error.status === 503) }
+  finally { globalThis.fetch = original }
+})

@@ -31,10 +31,11 @@ async function refreshSession(): Promise<boolean> {
     const refresh = async () => {
       const current = await globalThis.fetch('/api/auth/me', { credentials: 'same-origin' })
       if (current.ok) return true
-      if (current.status !== 401) return false
+      if (current.status !== 401) throw responseError(current.status, undefined)
       const response = await globalThis.fetch('/api/auth/refresh', {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-AutoTest-Web': '1' }, body: '{}',
       })
+      if (!response.ok && response.status !== 401) throw responseError(response.status, undefined)
       return response.ok
     }
     // Serialize refresh rotation across tabs as well as concurrent requests in this tab.
@@ -56,6 +57,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     if (response.status === 401 && !authAction && await refreshSession()) response = await globalThis.fetch(retryInput, options)
   }
   catch (error) {
+    if (error instanceof ApiError) throw error
     if (error instanceof Error && error.name === 'AbortError') throw error
     if (error instanceof Error && error.name === 'TimeoutError') throw new ApiError('NETWORK_TIMEOUT', '응답 대기 시간이 초과되었습니다. 처리 상태를 확인한 뒤 다시 시도해 주세요.')
     throw new ApiError('NETWORK_UNAVAILABLE', '서버에 연결할 수 없습니다. 서버 실행 상태 또는 네트워크를 확인해 주세요.')

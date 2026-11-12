@@ -6,7 +6,7 @@ services:
   api-gateway:
     image: autotest-api-gateway:authverify
   caddy:
-    image: autotest-web:authverify
+    image: autotest-web:main-pc-session
     environment:
       AUTOTEST_DEFAULT_SNI: 210.96.71.206
       AUTOTEST_SITE_ADDRESS: "localhost, 210.96.71.206"
