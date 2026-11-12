@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import App from './App'
-import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { ApiDirectory } from './ApiDirectory'
 import { Wordmark } from './Wordmark'
 import { apiFetch, ApiError } from './apiFetch'
 
@@ -57,11 +58,15 @@ export function AuthGate() {
       const internal = typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && !from.includes('\\') && !/^\/login\/?([?#]|$)/.test(from)
       return <Navigate to={internal ? from : '/'} replace />
     }
-    if (user) return <App key={user.memberId} memberId={String(user.memberId)} sessionControls={
+    const admin = user?.roles.includes('ADMIN')
+    const directory = location.pathname.replace(/\/$/, '') === '/admin/apis'
+    if (user && directory && !admin) return <Navigate to="/" replace />
+    if (user) return <><App key={user.memberId} memberId={String(user.memberId)} sessionControls={
       <div className="auth-session"><span>{user.displayName} ({user.username})</span>
+        {admin && <Link className="quiet-button" to="/admin/apis">API 관리</Link>}
         <button className="quiet-button" type="button" disabled={busy} onClick={() => void logout()}>로그아웃</button>
         {error && <span role="alert">{error}</span>}</div>
-    } />
+    } />{directory && admin && <ApiDirectory onClose={() => navigate('/', { replace: true })} />}</>
   }
   return <div className="workspace auth-layout"><header className="topbar"><Wordmark /></header>
     <main className="auth-card">

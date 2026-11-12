@@ -1,4 +1,15 @@
 /* Postman-inspired workspace. Existing panels keep their APIs and behavior. */
+.api-directory { width: min(720px, calc(100% - 28px)); max-height: 85vh; padding: 24px; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
+.api-directory::backdrop { background: rgb(17 24 39 / 35%); }
+.api-directory header { display: flex; justify-content: space-between; align-items: center; }
+.api-directory h2 { margin: 0; }
+.api-directory p { line-height: 1.6; }
+.api-table-scroll { overflow-x: auto; }
+.api-directory table { width: 100%; border-collapse: collapse; text-align: left; }
+.api-directory caption { padding: 16px 0 8px; text-align: left; color: var(--muted); }
+.api-directory th, .api-directory td { padding: 10px 8px; border-bottom: 1px solid var(--line); }
+.api-directory th { background: #f9fafb; }
+.api-directory code { overflow-wrap: anywhere; }
 .workspace { width: 100%; margin: 0; }
 .workspace [hidden], .ui-tabs-content[data-state="inactive"] { display: none !important; }
 .workspace .topbar { height: 52px; padding: 0 24px; background: #f9fafb; }
