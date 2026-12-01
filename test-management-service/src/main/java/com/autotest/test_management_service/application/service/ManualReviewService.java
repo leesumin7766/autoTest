@@ -114,11 +114,43 @@ public class ManualReviewService {
         value.put("resumable",resumable(status,rs.getString("processor_version"),rs.getInt("total_pages"),rs.getInt("completed_pages"),rs.getString("error_code")));
         return value;
     }
+    /**
+     * 검토 서비스는 한 번에 한 문서만 처리한다(manual_review_one_active, 전체 공용). 그래서 막혔을 때 무엇이 막고 있는지,
+     * 언제 풀리는지 알려 준다. 다른 사용자의 작업이면 문서 이름·문서 세트는 숨기고 진행 상태만 준다.
+     */
+    Map<String,Object> blocker(long member){
+        var rows=jdbc.query("""
+            SELECT job_id,submission_id,member_id,filename,status,stage,current_page,total_pages,
+                   COALESCE(attempt_started_at,created_at) started,updated_at,updated_at+make_interval(secs=>?) release_at
+            FROM manual_review_jobs WHERE status IN ('RUNNING','PAUSING') ORDER BY created_at LIMIT 1
+            """,(rs,n)->{
+            var value=new LinkedHashMap<String,Object>();
+            boolean mine=rs.getLong("member_id")==member;
+            value.put("activeJobMine",mine);
+            if(mine){value.put("activeJobId",rs.getString("job_id"));value.put("activeSubmissionId",rs.getString("submission_id"));value.put("activeFilename",rs.getString("filename"));}
+            value.put("activeStatus",rs.getString("status"));value.put("activeStage",rs.getString("stage"));
+            value.put("activeCurrentPage",rs.getInt("current_page"));value.put("activeTotalPages",rs.getInt("total_pages"));
+            value.put("activeStartedAt",rs.getTimestamp("started").toInstant().toString());
+            value.put("activeUpdatedAt",rs.getTimestamp("updated_at").toInstant().toString());
+            // PAUSING 은 중단 확인이 늦어도 이 시각에는 자동 정리된다(reclaimStalePausing)
+            if("PAUSING".equals(rs.getString("status")))value.put("activeReleaseAt",rs.getTimestamp("release_at").toInstant().toString());
+            return (Map<String,Object>)value;
+        },STOP_GIVE_UP.toSeconds());
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+    private TestManagementException busy(long member){
+        var details=blocker(member);
+        return details==null?new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_BUSY):new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_BUSY,details);
+    }
     public ObjectNode get(UUID id,long member,UUID selected){
         owner(id,member);
         var history=jdbc.query("SELECT "+META+" FROM manual_review_jobs WHERE submission_id=? AND member_id=? ORDER BY CASE WHEN status IN ('RUNNING','PAUSING') THEN 0 ELSE 1 END,updated_at DESC,created_at DESC LIMIT 20",(rs,n)->row(rs),id,member);
         var view=mapper.createObjectNode();view.set("history",mapper.valueToTree(history));view.putNull("job");
         var doc=manual(id);if(doc!=null)view.put("currentManualFileId",doc.fileId().toString());
+        // 이 문서 세트 밖의 작업이 검토 서비스를 쓰고 있으면 시작 전에 미리 알린다(시작 버튼을 눌러야 알게 되지 않도록)
+        var other=blocker(member);
+        if(other!=null&&!id.toString().equals(other.get("activeSubmissionId")))view.set("activeElsewhere",mapper.valueToTree(other));
+        else view.putNull("activeElsewhere");
         UUID job=selected!=null?selected:history.isEmpty()?null:UUID.fromString(history.getFirst().path("jobId").asText());
         if(job!=null){
             var details=jdbc.query("SELECT * FROM manual_review_jobs WHERE job_id=? AND submission_id=? AND member_id=?",(rs,n)->{
@@ -166,7 +198,7 @@ public class ManualReviewService {
                 INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,attempt_started_at,stage)
                 VALUES(?,?,?,?,?,?,'RUNNING',?,now(),'COUNTING') ON CONFLICT DO NOTHING
                 """,job,id,member,doc.fileId(),doc.originalFilename(),hash(pdf),asOf);
-            if(inserted==0)throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_BUSY);
+            if(inserted==0)throw busy(member);
             return new Input(job,pdf,asOf,1);
         });
         worker.submit(()->analyze(in));return get(id,member,in.job());
@@ -187,9 +219,9 @@ public class ManualReviewService {
                 UPDATE manual_review_jobs SET status='RUNNING',attempt=attempt+1,stage='COUNTING',attempt_started_at=now(),finished_at=NULL,error_code=NULL,updated_at=now()
                 WHERE job_id=? AND NOT EXISTS(SELECT 1 FROM manual_review_jobs WHERE status IN ('RUNNING','PAUSING') AND job_id<>?)
                 """,job,job);
-            if(updated!=1)throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_BUSY);
+            if(updated!=1)throw busy(member);
             return new Input(job,pdf,saved.asOf(),saved.attempt()+1);
-        });}catch(DataIntegrityViolationException e){throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_BUSY);}
+        });}catch(DataIntegrityViolationException e){throw busy(member);}
         worker.submit(()->analyze(in));return get(id,member,job);
     }
     public ObjectNode pause(UUID id,long member,UUID job){
@@ -258,7 +290,9 @@ public class ManualReviewService {
         }
     }
     private void pausing(Input in,String error){
-        jdbc.update("UPDATE manual_review_jobs SET status='PAUSING',stage='PAUSING',error_code=?,updated_at=now() WHERE job_id=? AND attempt=? AND status IN ('RUNNING','PAUSING')",error,in.job(),in.attempt());
+        // 이미 PAUSING 이면 updated_at 을 그대로 둔다. 15분 자동 정리(STOP_GIVE_UP)는 처음 PAUSING 이 된 때부터 센다.
+        // (재시도 버튼·서버 재시작마다 시계가 다시 시작되면 잠금이 끝없이 늘어난다)
+        jdbc.update("UPDATE manual_review_jobs SET error_code=?,updated_at=CASE WHEN status='PAUSING' THEN updated_at ELSE now() END,status='PAUSING',stage='PAUSING' WHERE job_id=? AND attempt=? AND status IN ('RUNNING','PAUSING')",error,in.job(),in.attempt());
     }
     private void terminal(Input in,String status,String error){
         String expected="PAUSED".equals(status)?"'PAUSING'":"INTERRUPTED".equals(status)?"'RUNNING','PAUSING'":"'RUNNING'";

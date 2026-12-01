@@ -15,6 +15,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import com.autotest.test_management_service.application.productdescription.ProductDescriptionException;
+import com.autotest.test_management_service.exception.TestManagementErrorCode;
+import com.autotest.test_management_service.exception.TestManagementException;
 import com.autotest.test_management_service.domain.submission.SubmissionId;
 import com.autotest.test_management_service.domain.submission.SubmissionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -82,6 +84,32 @@ public class RemoteCrawlService {
                 UPDATE playwright_crawl_jobs SET status='FAILED',error_code=CASE WHEN execution_mode='LOCAL' THEN 'LOCAL_RUNNER_UNAVAILABLE' ELSE 'AGENT_DISCONNECTED' END,password_ciphertext=NULL,updated_at=now()
                 WHERE (status='RUNNING' AND lease_expires_at<now()) OR (status='QUEUED' AND created_at<now()-interval '10 minutes')
                 """);
+    }
+    /**
+     * 작업이 겹쳐 거절할 때 무엇과 겹쳤는지 알려 준다. 같은 문서 세트·같은 실행 PC·이 서버의 로컬 실행기(전체 공용 1개) 순으로 찾는다.
+     * 다른 사용자의 작업이면 문서 세트와 작업 번호는 숨기고 상태·시작 시각·자동 정리 시각만 준다.
+     */
+    TestManagementException alreadyActive(long member,UUID submission,UUID agent,String mode){
+        var rows=jdbc.query("""
+                SELECT job_id,submission_id,member_id,status,purpose,execution_mode,created_at,lease_expires_at,
+                       CASE WHEN submission_id=? THEN 'SUBMISSION' WHEN agent_id IS NOT NULL AND agent_id=? THEN 'AGENT' ELSE 'LOCAL' END AS scope
+                FROM playwright_crawl_jobs
+                WHERE status IN ('QUEUED','RUNNING') AND (submission_id=? OR (agent_id IS NOT NULL AND agent_id=?) OR (?='LOCAL' AND execution_mode='LOCAL'))
+                ORDER BY CASE WHEN submission_id=? THEN 0 WHEN agent_id=? THEN 1 ELSE 2 END,created_at LIMIT 1
+                """,(rs,n)->{
+            var value=new java.util.LinkedHashMap<String,Object>();
+            boolean mine=rs.getLong("member_id")==member;
+            value.put("activeJobMine",mine);value.put("activeScope",rs.getString("scope"));
+            if(mine){value.put("activeJobId",rs.getString("job_id"));value.put("activeSubmissionId",rs.getString("submission_id"));}
+            value.put("activeStatus",rs.getString("status"));value.put("activePurpose",rs.getString("purpose"));value.put("activeExecutionMode",rs.getString("execution_mode"));
+            value.put("activeStartedAt",rs.getTimestamp("created_at").toInstant().toString());
+            // 실행기가 응답하지 않으면 RUNNING 은 임대 만료 때, QUEUED 는 만든 지 10분 뒤에 recover() 가 정리한다
+            var lease=rs.getTimestamp("lease_expires_at");
+            value.put("activeReleaseAt",("RUNNING".equals(rs.getString("status"))&&lease!=null?lease.toInstant():rs.getTimestamp("created_at").toInstant().plus(java.time.Duration.ofMinutes(10))).toString());
+            return (java.util.Map<String,Object>)value;
+        },submission,agent,submission,agent,mode,submission,agent);
+        return rows.isEmpty()?new TestManagementException(TestManagementErrorCode.CRAWL_ALREADY_ACTIVE)
+            :new TestManagementException(TestManagementErrorCode.CRAWL_ALREADY_ACTIVE,rows.getFirst());
     }
     public ObjectNode start(UUID submission,long member,UUID agentId) {
         return start(submission,member,agentId,"REMOTE","CRAWL",null);
@@ -156,7 +184,7 @@ public class RemoteCrawlService {
                     jdbc.update("UPDATE playwright_crawl_jobs SET page_count=(SELECT count(*) FROM playwright_crawl_pages WHERE job_id=?),screenshot_bytes=(SELECT COALESCE(sum(octet_length(screenshot)),0) FROM playwright_crawl_pages WHERE job_id=?),crawl_result=?::jsonb WHERE job_id=?",id,id,json(continuation),id);
                 }
             });
-        } catch(DuplicateKeyException busy) { throw error(HttpStatus.CONFLICT,"CRAWL_ALREADY_ACTIVE","이 문서 또는 실행 위치에서 테스트·수집 작업이 이미 진행 중입니다."); }
+        } catch(DuplicateKeyException busy) { throw alreadyActive(member,submission,agent,executionMode); }
         if("LOCAL".equals(executionMode)) {
             ObjectNode payload;
             try {

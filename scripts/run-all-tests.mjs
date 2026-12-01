@@ -3,7 +3,8 @@
 //  - Java: 전용 Docker 네트워크에 일회용 테스트 DB(autotest_test)와 JDK 컨테이너를 띄워 gradle test (호스트 포트 사용 안 함), 끝나면 지운다
 //  - crawler·ai-service·manual-review: 현재 compose 이미지로 일회용 컨테이너에서 실행(운영 컨테이너·볼륨은 건드리지 않음)
 //  - 허브 API 스크립트 테스트, frontend lint·build
-// 사용: node scripts/run-all-tests.mjs [java crawler ai manual hub frontend]  (생략하면 전부)
+//  - live: 지금 떠 있는 구성의 배포본이 main 보다 오래됐는지, 실행 중 상태로 갇힌 작업이 있는지(읽기 전용)
+// 사용: node scripts/run-all-tests.mjs [java crawler ai manual hub frontend live]  (생략하면 전부)
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,7 +17,6 @@ const isWin = process.platform === 'win32'
 
 /** origin/main 에서도 실패하는 기존 문제. 새 실패와 구분해서 보여 준다 */
 const KNOWN_JAVA_FAILURES = {
-  'TcReadSpecificationTest.readRecipeHasStableStepsAndSpecificMissingBindingsWithoutInventedData': '기존 문제(84 기대·85 실제)',
   'MenuTcGeneratorTest.fourProductSampleSheetsProduceIndependentTraceableTcWorkbooks': '사용자 sample 통합문서가 이 PC 에 없음'
 }
 
@@ -32,9 +32,18 @@ function pause(sec) {
 function composeImage(service) {
   const r = run('docker', ['compose', 'config', '--format', 'json'])
   if (r.code !== 0) throw new Error(`docker compose config 실패\n${r.out.slice(-500)}`)
-  const img = JSON.parse(r.out.slice(r.out.indexOf('{'))).services?.[service]?.image
-  if (!img) throw new Error(`${service} 이미지 이름을 찾지 못함 (프로필이 꺼져 있으면 COMPOSE_PROFILES 확인)`)
-  return img
+  const config = JSON.parse(r.out.slice(r.out.indexOf('{')))
+  const svc = config.services?.[service]
+  if (!svc) throw new Error(`${service} 서비스를 찾지 못함 (프로필이 꺼져 있으면 COMPOSE_PROFILES 확인)`)
+  if (svc.image) return svc.image
+  // 기본 docker-compose.yml 은 build 만 있고 image 이름이 없다. compose 기본 이름(<프로젝트>-<서비스>, latest)과
+  // 운영 구성 이름(:prod) 중 이 PC 에 있는 가장 최근 이미지를 쓴다
+  const base = `${config.name}-${service}`
+  const found = [`${base}:prod`, `${base}:latest`]
+    .map((name) => ({ name, created: run('docker', ['image', 'inspect', name, '--format', '{{.Created}}']) }))
+    .filter((c) => c.created.code === 0)
+    .sort((a, b) => b.created.out.trim().localeCompare(a.created.out.trim()))
+  return found[0]?.name ?? base
 }
 
 function imageExists(img) {
@@ -158,8 +167,65 @@ const steps = {
     const build = run('npm', ['run', 'build'], { cwd })
     // 서버 오류 코드 목록(TestManagementErrorCode)과 화면 안내 문구 목록이 같은지 확인
     const errors = run(process.execPath, ['--experimental-strip-types', '--no-warnings', 'scripts/verify-api-errors.mjs'], { shell: false })
+    // 오류 응답의 '막고 있는 작업' 안내(apiFetch)
+    const fetchTest = run(process.execPath, ['--experimental-strip-types', '--no-warnings', '--test', 'scripts/verify-api-fetch.test.mjs'], { shell: false })
+    const fetchCounts = nodeCounts(fetchTest.out)
     const warnings = (lint.out.match(/^\S+:\d+:\d+: warning /gm) ?? []).length
-    return { ok: lint.code === 0 && build.code === 0 && errors.code === 0, detail: `lint ${lint.code === 0 ? '통과' : '실패'}(경고 ${warnings}), build ${build.code === 0 ? '성공' : '실패'}, 오류 문구 ${errors.code === 0 ? '일치' : '불일치'}`, lines: [...(build.code === 0 ? [] : [build.out.slice(-800)]), ...(errors.code === 0 ? [] : [errors.out.split('\n').filter(l => /^[+-] /.test(l)).slice(0, 10).join('\n')])] }
+    return { ok: lint.code === 0 && build.code === 0 && errors.code === 0 && fetchTest.code === 0, detail: `lint ${lint.code === 0 ? '통과' : '실패'}(경고 ${warnings}), build ${build.code === 0 ? '성공' : '실패'}, 오류 문구 ${errors.code === 0 ? '일치' : '불일치'}, 오류 안내 ${fetchCounts.pass}/${fetchCounts.total}`, lines: [...(build.code === 0 ? [] : [build.out.slice(-800)]), ...(errors.code === 0 ? [] : [errors.out.split('\n').filter(l => /^[+-] /.test(l)).slice(0, 10).join('\n')]), ...(fetchTest.code === 0 ? [] : [fetchTest.out.slice(-800)])] }
+  },
+
+  /**
+   * 지금 떠 있는 서비스 점검(읽기 전용, 2026-11-30). 저장소 코드만 시험하면 놓치는 두 가지를 본다.
+   *  1) 배포본이 main 보다 오래됨: 서비스 이미지가 그 서비스 코드의 마지막 커밋보다 먼저 만들어졌으면 수정이 배포되지 않은 것
+   *  2) 갇힌 작업: '실행 중' 상태로 너무 오래 남아 다른 실행을 막는 작업(자동 정리 한도를 넘긴 것)
+   * 실행 중인 구성이 없으면 건너뛴다
+   */
+  live() {
+    const ps = run('docker', ['ps', '--format', '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Image}}'])
+    if (ps.code !== 0) return { ok: true, detail: '건너뜀 — docker 를 쓸 수 없음' }
+    const containers = ps.out.trim().split('\n').filter(Boolean).map((l) => { const [name, project, service, image] = l.split('\t'); return { name, project, service, image } })
+    const projects = [...new Set(containers.filter((c) => c.service === 'test-management-service').map((c) => c.project))]
+    if (!projects.length) return { ok: true, detail: '건너뜀 — 실행 중인 구성 없음' }
+    // 서비스별로 이미지에 들어가는 소스 경로
+    const sources = {
+      'test-management-service': ['test-management-service', 'common-lib', 'docker/java-service.Dockerfile'],
+      'test-execution-service': ['test-execution-service', 'common-lib', 'docker/java-service.Dockerfile'],
+      'report-service': ['report-service', 'common-lib', 'docker/java-service.Dockerfile'],
+      'auth-service': ['auth-service', 'common-lib', 'docker/java-service.Dockerfile'],
+      'api-gateway': ['api-gateway', 'common-lib', 'docker/java-service.Dockerfile'],
+      'ai-service': ['ai-service'],
+      'crawler-service': ['crawler-service'],
+    }
+    const problems = []
+    let checked = 0
+    for (const project of projects) {
+      for (const c of containers.filter((x) => x.project === project && sources[x.service])) {
+        const created = run('docker', ['inspect', c.name, '--format', '{{.Image}}']).out.trim()
+        const built = Date.parse(run('docker', ['image', 'inspect', created, '--format', '{{.Created}}']).out.trim())
+        const last = run('git', ['log', '-1', '--format=%H %cI %s', 'HEAD', '--', ...sources[c.service].filter((p) => !p.startsWith('../'))]).out.trim()
+        const [sha, when, ...subject] = last.split(' ')
+        checked++
+        if (Number.isFinite(built) && when && Date.parse(when) > built)
+          problems.push(`배포본이 오래됨: ${project}/${c.service} — 이미지 ${new Date(built).toISOString().slice(0, 16)}, 그 뒤 커밋 ${sha.slice(0, 8)} ${when.slice(0, 16)} ${subject.join(' ').slice(0, 60)}`)
+      }
+      const db = containers.find((x) => x.project === project && x.service === 'db')
+      if (!db) continue
+      // 각 잠금의 자동 정리 한도보다 넉넉히 길게 잡는다. 여기 걸리면 정리 장치가 동작하지 않은 것이다
+      const sql = `
+        SELECT 'manual_review_jobs', status, count(*), min(updated_at) FROM manual_review_jobs WHERE (status='RUNNING' AND updated_at<now()-interval '30 minutes') OR (status='PAUSING' AND updated_at<now()-interval '20 minutes') GROUP BY status
+        UNION ALL SELECT 'tc_generation_jobs', status, count(*), min(updated_at) FROM tc_generation_jobs WHERE status='GENERATING' AND updated_at<now()-interval '5 minutes' GROUP BY status
+        UNION ALL SELECT 'playwright_crawl_jobs', status, count(*), min(updated_at) FROM playwright_crawl_jobs WHERE (status='RUNNING' AND lease_expires_at<now()-interval '5 minutes') OR (status='QUEUED' AND created_at<now()-interval '20 minutes') GROUP BY status
+        UNION ALL SELECT 'functional_menu_jobs', status, count(*), min(updated_at) FROM functional_menu_jobs WHERE status='GENERATING' AND updated_at<now()-interval '3 hours' GROUP BY status
+        UNION ALL SELECT 'test_execution_runs', status, count(*), min(updated_at) FROM test_execution_runs WHERE status IN ('WAITING_EXECUTOR','RUNNING') AND updated_at<now()-interval '1 hour' GROUP BY status
+        UNION ALL SELECT 'product_description_jobs', status, count(*), min(updated_at) FROM product_description_jobs WHERE status IN ('GENERATING_CONTENT','RENDERING') AND updated_at<now()-interval '1 hour' GROUP BY status`
+      const q = run('docker', ['exec', db.name, 'sh', '-c', 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F "|" -v ON_ERROR_STOP=1 -f -'], { input: sql })
+      if (q.code !== 0) { problems.push(`${project}: 작업 상태를 읽지 못함 — ${q.out.trim().split('\n').pop()}`); continue }
+      for (const line of q.out.trim().split('\n').filter(Boolean)) {
+        const [table, status, count, since] = line.split('|')
+        problems.push(`갇힌 작업: ${project} ${table} ${status} ${count}건 (가장 오래된 것 ${since.slice(0, 16)} 부터)`)
+      }
+    }
+    return { ok: problems.length === 0, detail: `${projects.join(', ')} — 서비스 ${checked}개, ${problems.length ? `문제 ${problems.length}건` : '배포본 최신·갇힌 작업 없음'}`, lines: problems }
   }
 }
 

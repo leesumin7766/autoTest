@@ -43,7 +43,10 @@ class TcReadSpecificationTest {
             }
             assertTrue(tc.path("result").isNull());
         }
-        assertEquals(84, output.path("testCases").size());
+        // 기본 84건 + 조회 메뉴마다 1건 추가되는 화면 열림 확인(CRUD-VIEW-01, 2026-10-30 00f5e81a). 설명에 검색이 없으므로 검색 TC 는 없다
+        assertEquals(85, output.path("testCases").size());
+        assertEquals("reports-menu", rule(output, "CRUD-VIEW-01").path("executionPlan").path("menuKeys").get(0).asText());
+        assertTrue(output.path("testCases").findValuesAsText("ruleId").stream().noneMatch("CRUD-SEARCH-01"::equals));
     }
 
     @Test void writesAndInteractiveReadsRetainTheirExistingRecipes() {

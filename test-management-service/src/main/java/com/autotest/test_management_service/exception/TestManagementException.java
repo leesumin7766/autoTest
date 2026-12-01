@@ -5,6 +5,8 @@ import org.springframework.http.HttpStatus;
 public class TestManagementException extends CommonException {
     public TestManagementException(TestManagementErrorCode code) { super(code); }
     public TestManagementException(TestManagementErrorCode code,Throwable cause) { super(code,cause); }
+    /** details: 화면이 다음 행동을 안내할 수 있게 응답에 함께 보내는 안전한 값 */
+    public TestManagementException(TestManagementErrorCode code,java.util.Map<String,Object> details) { super(code,null,details); }
     protected TestManagementException(HttpStatus status,String code,String internalDetail) {
         super(resolve(status,code),new IllegalStateException(internalDetail));
     }

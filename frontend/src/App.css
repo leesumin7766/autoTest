@@ -186,6 +186,7 @@
 .result-detail { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 9px; color: #537363; font-size: 10px; }
 .result-detail span:first-child { color: #43584d; font-weight: 600; overflow-wrap: anywhere; }
 .error-copy { color: #b34e3d !important; }
+.manual-review-blocked { margin: 8px 0 0; padding: 8px 10px; border-left: 3px solid #c98a2b; background: rgba(201, 138, 43, 0.08); }
 .tc-failure { margin: 14px 0; padding: 14px 16px; border: 1px solid #e7b7ad; border-radius: 8px; background: #fff7f5; color: #773b32; }
 .tc-failure p { margin: 6px 0 10px; }
 .tc-failure strong { color: #8d3328; }
