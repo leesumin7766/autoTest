@@ -110,3 +110,18 @@ Anthropic 공시 단가(100만 토큰당, 2026-11 기준)와 가정에 의한 �
 | 6 | 스크린샷 입력, 부수 발견(5xx·콘솔 오류) 결함 후보화 | 결함 후보 오탐률 기록 |
 
 각 단계 결과는 실측 범위만 기록하며 전체 TC 정확도로 확대하지 않는다.
+
+## 10. 구현 현황
+
+### 1단계 — 계획 제공자 선택 (2026-12-04, 코드 반영·실 API 미검증)
+
+- `ai-service/execution_llm.py`: 계획 호출 공통 모듈. `EXECUTION_PLANNER_PROVIDER=ollama`(기본)는 기존 Ollama 요청 형태(모델·options·keep_alive·format)를 그대로 보낸다. `claude`는 Anthropic SDK(`anthropic==2.17.0`)로 호출한다. 두 제공자 사이 자동 전환은 없다.
+- 대상 호출: TC 계획(`plan_with_qwen`), 실행 선택(`select_with_qwen`), 최초 진입 복구(`plan_initial_entry`), 저장 계정 로그인 계획(`plan_saved_login`). 함수 이름과 입력은 바꾸지 않았다.
+- Claude 호출: 구조화 출력(`output_config.format`)으로 기존 JSON 스키마를 강제한다. 구조화 출력이 받지 않는 제약(`maxItems`, `maxLength`, `minimum` 등)은 보내기 전에 제거하고, 응답은 기존처럼 pydantic·허용값 검사로 다시 검증한다(예: 조작 2개 응답은 거절). effort는 `EXECUTION_CLAUDE_EFFORT`(기본 `medium`). 거절 시 서버측 대체 모델 재시도(`EXECUTION_CLAUDE_FALLBACKS=default`, `off`로 끔)를 사용한다.
+- 실패는 닫힌 쪽으로 처리한다: API 키 없음 `EXECUTION_PLANNER_NOT_CONFIGURED`, 거절 `EXECUTION_PLANNER_REFUSED`, 길이 초과 `EXECUTION_PLANNER_TRUNCATED`. 모두 미실행으로 남기며 P/F를 만들지 않는다.
+- 기록: 계획 출처는 Ollama면 기존 `QWEN*`, Claude면 `CLAUDE*`(`CLAUDE_SAVED_LOGIN` 등). 05 화면의 실행 기록은 `Claude`로 표시한다. 토큰 사용량은 ai-service 로그(`claude planner model=… input=… output=…`)에 남긴다.
+- capabilities: `planner`, `model`, `externalLlm`이 제공자를 따른다. Claude는 네트워크 확인 없이 API 키 설정 여부를 `plannerAvailable`로 보고한다.
+- 설정: `docker-compose.yml`과 `.env.prod.example`에 `EXECUTION_PLANNER_PROVIDER`, `EXECUTION_CLAUDE_MODEL`(기본 `claude-opus-5-5`), `EXECUTION_CLAUDE_EFFORT`, `EXECUTION_CLAUDE_FALLBACKS`, `ANTHROPIC_API_KEY`를 추가했다. 기본값은 기존과 같은 Ollama다.
+- 검사: `test_execution_llm.py` 8건(Claude 요청 형태·스키마 정리·스키마 위반 거절·거절/잘림/키 없음·대체 재시도 끔·선택 출처·capabilities, Ollama 요청 형태 유지). ai-service 전체 155건 통과(로컬 Python 3.13, Windows). 같은 PC에서 반복 실행 시 이벤트 루프 생성 단계의 `WinError 10014`가 무작위 테스트에 간헐적으로 발생했으며 코드 실패는 아니다. 컨테이너 기준 회귀(`scripts/run-all-tests.mjs`)는 Docker 미실행으로 수행하지 못했다.
+- 미검증: 실제 Claude API 호출(키 없음), 실제 TC 실행 비교(2단계), 운영 이미지 재빌드.
+- 사용: `.env`에 `EXECUTION_PLANNER_PROVIDER=claude`와 `ANTHROPIC_API_KEY`를 넣고 ai-service 이미지를 재빌드한다(의존성 추가). 데이터 반출 정책 확인(8절) 전에는 운영에서 켜지 않는다.

@@ -1,4 +1,4 @@
-"""Local Qwen plans bounded browser actions; Jev judges observations, never invented results."""
+"""A planner model (local Qwen or Claude) plans bounded browser actions; Jev judges observations, never invented results."""
 import asyncio
 import json
 import os
@@ -16,6 +16,7 @@ from execution_selection import preflight, select_with_qwen
 from initial_entry import plan_initial_entry
 from login_execution import plan_saved_login, login_attempt
 from execution_specification import prepare_read, VERSION as READ_SPEC_VERSION
+import execution_llm
 from read_search import prepare_search, search_result, visible_names
 
 router = APIRouter(prefix='/api/v1/test-executions', dependencies=[Depends(require_internal_token)])
@@ -105,7 +106,8 @@ def user_context_text(tc):
     return '\n'.join(part for part in parts if part.strip())
 
 async def plan_with_qwen(payload):
-    # Separate from the existing generation provider: never fall back to an external LLM.
+    # Separate from the generation provider. EXECUTION_PLANNER_PROVIDER selects Ollama (default) or Claude;
+    # there is no automatic fallback between them.
     schema = Plan.model_json_schema()
     schema['required'] = list(dict.fromkeys([*schema.get('required', []), 'conditions']))
     schema['properties']['conditions']['minItems'] = 0
@@ -122,13 +124,9 @@ async def plan_with_qwen(payload):
                     value = ' '.join(words[start:start+size])
                     if len(value) >= 2 and value in text: values.add(value)
         schema['$defs']['Condition']['properties']['expected']['enum'] = [expected, *sorted(values-{expected})[:199]]
-    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=5)) as client:
-        response = await client.post(os.getenv('OLLAMA_BASE_URL', 'http://ollama:11434').rstrip('/') + '/api/chat', json={
-            'model': os.getenv('EXECUTION_QWEN_MODEL', 'qwen3.8:27b'), 'stream': False, 'think': False,
-            'format': schema, 'options': {'temperature': 0, 'num_ctx': 8192, 'num_predict': 1000},
-            'messages': [{'role': 'system', 'content': INSTRUCTIONS}, {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]})
-        response.raise_for_status()
-        return Plan.model_validate_json(response.json()['message']['content'])
+    content = await execution_llm.structured_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), schema, timeout=600,
+        ollama_options={'temperature': 0, 'num_ctx': 8192, 'num_predict': 1000})
+    return Plan.model_validate_json(content)
 
 def judge_with_jev(cases, evidence, feature_path):
     from typesafe_sdk import Choice, RetryPolicy, TypeSafeClient
@@ -191,7 +189,10 @@ def pending(cases, code, state='ERROR'):
               'EXECUTION_LOGIN_REPEAT_BLOCKED':'이미 로그인 제출을 시도하여 반복 로그인을 차단했습니다. 첫 결과를 검토하세요.',
               'EXECUTION_LOGIN_ACTION_NOT_ALLOWED':'이 TC 또는 접속 설정에서는 저장 계정 로그인 동작을 사용할 수 없습니다.',
               'EXECUTION_PLAN_LIMIT':'탐색·수행 횟수 한도 안에 시험 절차를 완료하지 못했습니다.',
-              'EXECUTION_ACTION_FAILED_OR_BLOCKED':'관찰된 요소 조작에 실패했거나 허용 범위 밖 요청이 차단됐습니다.'}
+              'EXECUTION_ACTION_FAILED_OR_BLOCKED':'관찰된 요소 조작에 실패했거나 허용 범위 밖 요청이 차단됐습니다.',
+              'EXECUTION_PLANNER_NOT_CONFIGURED':'Claude 계획 모델을 선택했지만 API 키가 설정되지 않았습니다.',
+              'EXECUTION_PLANNER_REFUSED':'계획 모델이 요청을 거절해 시험을 진행하지 않았습니다.',
+              'EXECUTION_PLANNER_TRUNCATED':'계획 모델 응답이 길이 한도에서 잘려 시험을 진행하지 않았습니다.'}
     return [{'caseId': tc['id'], 'executionStatus': state, 'judgmentStatus': 'NOT_EXECUTED', 'result': None, 'reasonCode':code if code.startswith('EXECUTION_') else 'EXECUTION_PREREQUISITE_REQUIRED', 'reason': messages.get(code,code), 'evidenceIds': []} for tc in cases]
 
 async def _execute_case(request, planner=plan_with_qwen, judge=judge_with_jev, transport=None, check_active=True, prepared_read=None):
@@ -237,7 +238,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=judge_with_jev, t
                     recovery=await asyncio.wait_for(plan_initial_entry(observation.get('entryState',{})),timeout=min(300,max(1,deadline-time.monotonic())))
                 except (TimeoutError,httpx.TimeoutException):
                     raise RuntimeError('EXECUTION_INITIAL_RECOVERY_TIMEOUT')
-                plans.append({'planner':'QWEN_INITIAL_ENTRY','action':recovery,'caseId':request.cases[0]['id'],'initializationOnly':True})
+                plans.append({'planner':execution_llm.label('_INITIAL_ENTRY'),'action':recovery,'caseId':request.cases[0]['id'],'initializationOnly':True})
                 if recovery!='RESET_SESSION':raise RuntimeError('EXECUTION_INITIAL_ENTRY_NOT_READY')
                 await active()
                 restored=await client.post(f'{crawler}/api/v1/tc-browser/{session}/step',json={'actions':[{'action':'reset_session'}]})
@@ -265,7 +266,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=judge_with_jev, t
                 await progress('PLANNING', round_number+1)
                 remaining=deadline-time.monotonic()
                 if remaining<=0:raise RuntimeError('EXECUTION_CASE_TIMEOUT')
-                origin='QWEN'
+                origin=execution_llm.label()
                 if prepared_read:
                     origin='CODE_EXECUTION_SPEC'
                     if prepared_read.reached(observation):
@@ -284,7 +285,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=judge_with_jev, t
                         origin='CODE_LOGIN_FINISH'
                         plan=Plan(actions=[],decision='FINISH',phase='TEST',missingInputs=[],explanation='저장 계정의 입력·제출 결과를 판정합니다. 로그인은 반복하지 않습니다.',conditions=[Condition(requirementQuote=r,method='SEMANTIC',expected=r) for r in requirements(tc)])
                     else:
-                        origin='QWEN_SAVED_LOGIN'
+                        origin=execution_llm.label('_SAVED_LOGIN')
                         choice=await asyncio.wait_for(plan_saved_login(observation.get('authentication',{})),timeout=min(300,remaining))
                         plan=Plan(actions=[Action(action='login_saved_account')] if choice=='LOGIN_SAVED_ACCOUNT' else [],decision='EXECUTE' if choice=='LOGIN_SAVED_ACCOUNT' else 'NEEDS_INPUT',phase='TEST',missingInputs=[] if choice=='LOGIN_SAVED_ACCOUNT' else ['저장된 시험 계정과 로그인 화면 확인'],explanation='저장된 시험 계정을 참조해 아이디·비밀번호를 입력하고 한 번 로그인합니다.')
                 elif tc.get('ruleId')=='CRUD-SEARCH-01':
@@ -488,13 +489,17 @@ async def feature(request: Execute):
 
 @router.get('/capabilities')
 async def capabilities():
-    model = os.getenv('EXECUTION_QWEN_MODEL', 'qwen3.8:27b')
+    planner, model = execution_llm.provider(), execution_llm.model()
     available = False
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            response = await client.get(os.getenv('OLLAMA_BASE_URL','http://ollama:11434').rstrip('/')+'/api/tags')
-            response.raise_for_status()
-            available = any(item.get('name') == model or item.get('model') == model for item in response.json().get('models',[]))
-    except (httpx.HTTPError,ValueError):
-        pass
-    return {'protocolVersion':'tc-execution-v2','specificationVersions':['execution-spec-v1',READ_SPEC_VERSION],'planner': 'ollama', 'model': model, 'plannerAvailable':available, 'judge': 'jev', 'judgeConfigured': bool(os.getenv('TYPESAFE_API_KEY')), 'externalLlm': False}
+    if planner == 'claude':
+        # No network probe: credentials present is the readiness signal; calls fail closed otherwise.
+        available = execution_llm.claude_configured()
+    else:
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                response = await client.get(os.getenv('OLLAMA_BASE_URL','http://ollama:11434').rstrip('/')+'/api/tags')
+                response.raise_for_status()
+                available = any(item.get('name') == model or item.get('model') == model for item in response.json().get('models',[]))
+        except (httpx.HTTPError,ValueError):
+            pass
+    return {'protocolVersion':'tc-execution-v2','specificationVersions':['execution-spec-v1',READ_SPEC_VERSION],'planner': planner, 'model': model, 'plannerAvailable':available, 'judge': 'jev', 'judgeConfigured': bool(os.getenv('TYPESAFE_API_KEY')), 'externalLlm': planner == 'claude'}
