@@ -123,5 +123,38 @@ Anthropic 공시 단가(100만 토큰당, 2026-11 기준)와 가정에 의한 �
 - capabilities: `planner`, `model`, `externalLlm`이 제공자를 따른다. Claude는 네트워크 확인 없이 API 키 설정 여부를 `plannerAvailable`로 보고한다.
 - 설정: `docker-compose.yml`과 `.env.prod.example`에 `EXECUTION_PLANNER_PROVIDER`, `EXECUTION_CLAUDE_MODEL`(기본 `claude-opus-5-5`), `EXECUTION_CLAUDE_EFFORT`, `EXECUTION_CLAUDE_FALLBACKS`, `ANTHROPIC_API_KEY`를 추가했다. 기본값은 기존과 같은 Ollama다.
 - 검사: `test_execution_llm.py` 8건(Claude 요청 형태·스키마 정리·스키마 위반 거절·거절/잘림/키 없음·대체 재시도 끔·선택 출처·capabilities, Ollama 요청 형태 유지). ai-service 전체 155건 통과(로컬 Python 3.13, Windows). 같은 PC에서 반복 실행 시 이벤트 루프 생성 단계의 `WinError 10014`가 무작위 테스트에 간헐적으로 발생했으며 코드 실패는 아니다. 컨테이너 기준 회귀(`scripts/run-all-tests.mjs`)는 Docker 미실행으로 수행하지 못했다.
-- 미검증: 실제 Claude API 호출(키 없음), 실제 TC 실행 비교(2단계), 운영 이미지 재빌드.
 - 사용: `.env`에 `EXECUTION_PLANNER_PROVIDER=claude`와 `ANTHROPIC_API_KEY`를 넣고 ai-service 이미지를 재빌드한다(의존성 추가). 데이터 반출 정책 확인(8절) 전에는 운영에서 켜지 않는다.
+
+### 2단계 — 합성 사이트 비교 (2026-12-05)
+
+조건과 범위:
+
+- 이 PC의 `.env`는 운영 compose 구성이다. 운영 컨테이너·이미지는 바꾸지 않았다. 브랜치 코드로 별도 이미지 `autotest-ai-service:claude-eval`을 만들고, 기존 crawler 이미지의 합성 사이트(`tc-execution-fixture.js`)와 함께 격리 네트워크에서 실행한 뒤 컨테이너·네트워크를 지웠다.
+- 계획 `claude-opus-5-5`(effort `medium`), 판정 Jev 실 API, 실제 Playwright 브라우저. 합성 데이터만 사용했다.
+- 평가 이미지 안 ai-service 테스트 155건 통과.
+- 실 API 단독 호출(합성 데이터): 최초 진입 복구 7.6초(첫 스키마 컴파일 포함), 저장 계정 로그인 2.2초, TC 계획 3.3초. 세 응답 모두 기대한 선택.
+- 결과 원본: `output/test-execution/claude-synthetic-2026-12-05.json`. 재실행: `ai-service/verify_execution_claude.py`(crawler fixture가 `crawler-service:8017`로 떠 있어야 함).
+
+| 합성 TC | 기대 | Claude 결과 | Claude 호출 | 시간 | 비교: dev5 Qwen 기록(2026-10-22, 당시 코드) |
+| --- | --- | --- | --- | --- | --- |
+| 정상 저장 | P | 미판정 (Jev P .93) | 2 | 12.66초 | P .95, 12.22초 |
+| 오류 저장 | F | **F .99** | 2 | 8.71초 | F .99, 14.48초 |
+| 정상 상세 조회 | P | 미판정 (Jev P .93) | 2 | 9.60초 | 미판정 .59, 13.25초 |
+| 오류 상세 조회 | F | 미판정 (Jev F .97) | 2 | 7.97초 | 미판정 .88, 12.94초 |
+| 시험 파일 미제공 | 미판정 | **NEEDS_CONTEXT (모델이 직접 판단)** | 1 | 4.72초 | NEEDS_CONTEXT (실행기가 파일 선택 차단), 11.56초 |
+
+관찰:
+
+- 계획은 5건 모두 적절했다. 대상 버튼 한 번 클릭 → 결과 관찰 → FINISH, 반복 클릭 없음. 결함 화면에서도 성공을 얻으려 재시도하지 않았다.
+- 파일 미제공 TC는 Claude가 조작 전에 "전송할 시험 파일" 누락을 NEEDS_INPUT으로 판단했다. Qwen 기록은 파일 선택을 시도하다 실행기가 막은 결과였다.
+- 남은 미판정 3건은 계획이 아니라 판정 단계에서 생겼다. Jev의 TC 판정은 기대와 같았지만(P .93, P .93, F .97) "필수 절차·조건 수행(coverage)" 답의 신뢰도가 .80/.82/.26으로 기준 .9 미만이어서 기존 코드 gate가 확정을 막았다. gate와 기준은 바꾸지 않았다. 오판(F→P)은 0건.
+- Qwen 기록은 당시 코드(coverage gate 이전 포함)와 모델(dev5 `qwen3:4b`/`8b`)로 측정한 값이라 같은 조건 비교가 아니다. 현재 코드의 Qwen 재측정은 운영 Ollama를 건드려야 해서 하지 않았다.
+- 조건 값 제한: TC 계획 스키마가 `expected`를 기대 결과의 단어 조합으로 제한해 Claude가 `상태: 승인이`처럼 조사가 붙은 값을 골랐다. 코드가 조건을 SEMANTIC으로 다시 만들어 판정에는 영향이 없었다.
+- 토큰: TC 계획 1회 입력 약 6.0~6.6천, 출력 약 100~215 토큰. TC 1건(호출 2회) 약 1.25만 입력·0.3천 출력, Opus 5.5 단가로 약 $0.056. 7절 추정($0.55)보다 낮은 이유는 문서 구간이 없고 화면이 작기 때문이며, 실제 제품 화면에서는 늘어난다.
+
+미수행:
+
+- NeoFlow 실제 TC 비교: 실제 계정 비밀번호 입력과 회사 제품 화면의 외부 전송이 필요해 수행하지 않았다(8절 정책 확인 후 사용자가 직접 실행).
+- 운영 이미지 재빌드·적용: 하지 않았다.
+
+다음 우선순위: 판정 단계. 미판정의 직접 원인이 Jev coverage 신뢰도이므로 4단계(계획과 분리된 Opus 판정, Jev 병행 비교)를 3단계(Haiku 조작 분리)보다 먼저 검토한다.
