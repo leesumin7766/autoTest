@@ -62,7 +62,7 @@ def assess(tc, conditions, evidence):
             'requiresPersistence': bool(re.search(r'재조회|반영|실제.*저장|저장된|삭제된|저장.*데이터|데이터.*저장', tc.get('scenario') or '')) or (tc.get('ruleId') == 'FEATURE-01' and bool(re.search(r'저장|등록|삭제|수정|생성|편집|적용|업로드', tc.get('scopeDescription') or ''))),
             'hasPersistenceEvidence': any(c['method'] == 'VALUE_AFTER_RELOAD' and c['outcome'] == 'PASS' for c in results)}
 
-def gate(tc, proposed, assessment, answers, index, threshold):
+def gate(tc, proposed, assessment, answers, index, threshold, judge_name='JEV'):
     scope = answers.get(f'scope_{index}', {})
     coverage = answers.get(f'coverage_{index}', {})
     reasons = []
@@ -78,7 +78,7 @@ def gate(tc, proposed, assessment, answers, index, threshold):
             if condition['method'] == 'SEMANTIC':
                 semantic = answers.get(f'condition_{index}_{j}', {})
                 outcome = 'PASS' if semantic.get('choice') == 'PASS' and semantic.get('confidence', 0) >= threshold else 'UNKNOWN'
-                condition['outcome']=outcome;condition['evaluatedBy']='JEV';condition['confidence']=semantic.get('confidence',0)
+                condition['outcome']=outcome;condition['evaluatedBy']=judge_name;condition['confidence']=semantic.get('confidence',0)
                 condition['evidenceIds']=proposed.get('evidenceIds',[])
             if not condition['grounded'] or outcome != 'PASS': reasons.append(f"{condition['conditionId']} 확인 미완료 또는 반대 증거")
         if assessment['requiresPersistence'] and not assessment['hasPersistenceEvidence']: reasons.append('실제 저장·변경 반영 재확인 필요')

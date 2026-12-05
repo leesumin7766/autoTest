@@ -2,6 +2,7 @@
 
 Every planner call site asks for one JSON object constrained by a JSON schema and validates it
 again in code. Payload strings stay untrusted data; credentials are never part of a payload.
+The Claude judge (execution_judge) reuses the Claude request helpers here.
 """
 import copy
 import json
@@ -18,6 +19,7 @@ OLLAMA_DEFAULT_MODEL = 'qwen3.8:27b'
 _UNSUPPORTED = {'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
                 'minLength', 'maxLength', 'pattern', 'minItems', 'maxItems', 'default'}
 _client = None
+_sync_client = None
 
 
 def provider():
@@ -53,10 +55,10 @@ def claude_schema(schema):
     return clean(copy.deepcopy(schema))
 
 
-def set_claude_client(client):
-    """Test hook: inject a fake AsyncAnthropic-compatible client."""
-    global _client
-    _client = client
+def set_claude_client(client, sync_client=None):
+    """Test hook: inject fake AsyncAnthropic / Anthropic compatible clients."""
+    global _client, _sync_client
+    _client, _sync_client = client, sync_client
 
 
 def _claude():
@@ -67,10 +69,23 @@ def _claude():
     return _client
 
 
+def _claude_sync():
+    global _sync_client
+    if _sync_client is None:
+        import anthropic
+        _sync_client = anthropic.Anthropic(max_retries=2)
+    return _sync_client
+
+
 async def structured_json(system, user, schema, *, timeout, ollama_options, keep_alive=None):
     """Return the model's JSON text for one system/user exchange constrained by schema."""
     if provider() == 'claude':
-        return await _claude_json(system, user, schema, timeout)
+        if not claude_configured() and _client is None:
+            raise RuntimeError('EXECUTION_PLANNER_NOT_CONFIGURED')
+        request, extra = _claude_request(system, user, schema, timeout, model(), os.getenv('EXECUTION_CLAUDE_EFFORT', 'medium'))
+        client = _claude()
+        response = await (client.beta.messages.create(**request, **extra) if extra else client.messages.create(**request))
+        return _claude_text(response, 'planner')
     body = {'model': model(), 'stream': False, 'think': False, 'format': schema, 'options': ollama_options,
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]}
     if keep_alive:
@@ -81,32 +96,41 @@ async def structured_json(system, user, schema, *, timeout, ollama_options, keep
         return response.json()['message']['content']
 
 
-async def _claude_json(system, user, schema, timeout):
-    if not claude_configured() and _client is None:
-        raise RuntimeError('EXECUTION_PLANNER_NOT_CONFIGURED')
+def claude_json_sync(system, user, schema, *, timeout, model_name, effort, purpose):
+    """Blocking Claude call for code that already runs in a worker thread (the judge)."""
+    if not claude_configured() and _sync_client is None:
+        raise RuntimeError('EXECUTION_JUDGE_NOT_CONFIGURED')
+    request, extra = _claude_request(system, user, schema, timeout, model_name, effort)
+    client = _claude_sync()
+    response = client.beta.messages.create(**request, **extra) if extra else client.messages.create(**request)
+    return _claude_text(response, purpose)
+
+
+def _claude_request(system, user, schema, timeout, model_name, effort):
     request = {
-        'model': model(),
+        'model': model_name,
         'max_tokens': int(os.getenv('EXECUTION_CLAUDE_MAX_TOKENS', '16000')),
         'system': system,
         'messages': [{'role': 'user', 'content': user}],
-        'output_config': {'effort': os.getenv('EXECUTION_CLAUDE_EFFORT', 'medium'),
-                          'format': {'type': 'json_schema', 'schema': claude_schema(schema)}},
+        'output_config': {'effort': effort, 'format': {'type': 'json_schema', 'schema': claude_schema(schema)}},
         'timeout': timeout,
     }
-    client = _claude()
     if os.getenv('EXECUTION_CLAUDE_FALLBACKS', 'default').strip().lower() in ('', 'off', 'none', 'false'):
-        response = await client.messages.create(**request)
-    else:
-        # Server-side refusal fallback: on a policy decline the API re-runs on a fallback model.
-        response = await client.beta.messages.create(**request, betas=['server-side-fallback-2026-07-01'], fallbacks='default')
+        return request, {}
+    # Server-side refusal fallback: on a policy decline the API re-runs on a fallback model.
+    return request, {'betas': ['server-side-fallback-2026-07-01'], 'fallbacks': 'default'}
+
+
+def _claude_text(response, purpose):
     usage = getattr(response, 'usage', None)
-    log.info('claude planner model=%s stop=%s input=%s output=%s cache_read=%s', getattr(response, 'model', model()),
+    log.info('claude %s model=%s stop=%s input=%s output=%s cache_read=%s', purpose, getattr(response, 'model', None),
              response.stop_reason, getattr(usage, 'input_tokens', None), getattr(usage, 'output_tokens', None),
              getattr(usage, 'cache_read_input_tokens', None))
+    prefix = 'EXECUTION_JUDGE' if purpose == 'judge' else 'EXECUTION_PLANNER'
     if response.stop_reason == 'refusal':
-        raise RuntimeError('EXECUTION_PLANNER_REFUSED')
+        raise RuntimeError(prefix + '_REFUSED')
     if response.stop_reason == 'max_tokens':
-        raise RuntimeError('EXECUTION_PLANNER_TRUNCATED')
+        raise RuntimeError(prefix + '_TRUNCATED')
     text = ''.join(block.text for block in response.content if getattr(block, 'type', None) == 'text')
     json.loads(text)  # Structured output guarantees JSON; fail closed if it is not.
     return text

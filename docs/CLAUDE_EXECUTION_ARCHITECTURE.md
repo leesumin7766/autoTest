@@ -158,3 +158,36 @@ Anthropic 공시 단가(100만 토큰당, 2026-11 기준)와 가정에 의한 �
 - 운영 이미지 재빌드·적용: 하지 않았다.
 
 다음 우선순위: 판정 단계. 미판정의 직접 원인이 Jev coverage 신뢰도이므로 4단계(계획과 분리된 Opus 판정, Jev 병행 비교)를 3단계(Haiku 조작 분리)보다 먼저 검토한다.
+
+### 4단계 — Claude 판정과 Jev 병행 비교 (2026-12-05)
+
+구현:
+
+- `ai-service/execution_judge.py`: 판정 질문(case/scope/coverage/condition)을 한 곳에 모아 Jev와 Claude가 같은 질문·선택지에 답한다. `test_execution.py`의 기존 판정 결과 형식과 코드 gate(`execution_evidence.gate`, 기준 .9)는 그대로 쓴다.
+- Claude 판정은 계획 대화와 분리된 새 호출이다. 입력은 TC(`compact_case`)·기록된 증거(스크린샷 제외)·질문뿐이며 계획 내용은 넣지 않는다. 기본 `claude-opus-5-5`, effort `high`.
+- 근거 인용 검사: 긍정 답(P·F·N_A·YES·NO·COMPLETE·PASS·FAIL·NA)은 실제 증거 id를 하나 이상 인용해야 한다. 인용이 없거나 없는 id를 인용하면, 선택지 밖 답이거나 신뢰도가 0~1 밖이면 코드가 불확실 답(INSUFFICIENT·UNKNOWN·PARTIAL)·신뢰도 0으로 낮춘다(`downgradeReason` 기록).
+- 선택: `EXECUTION_JUDGE_PROVIDER=jev`(기본) | `claude`. `EXECUTION_JUDGE_SHADOW`에 다른 쪽을 넣으면 같은 증거로 함께 판정하고 결과는 바꾸지 않은 채 항목의 `shadowJudgment`에 남긴다. 비교 판정의 실패·거절은 `shadowJudgment.error`로만 남는다.
+- 기록: 판정 항목에 `judgedBy`(`JEV`/`CLAUDE`), 조건의 `evaluatedBy`도 판정자를 따른다. 화면의 신뢰도 표시 설명도 판정자 이름을 쓴다. capabilities에 `judge`, `judgeShadow`가 추가됐다.
+- 실패는 닫힌 쪽: `EXECUTION_JUDGE_NOT_CONFIGURED`·`_REFUSED`·`_TRUNCATED`. 판정 대기 한도는 Jev 15초(기존), Claude 180초(`EXECUTION_JUDGE_TIMEOUT_SECONDS`).
+- 검사: `test_execution_judge.py` 7건(인용·선택지·신뢰도 검증, 요청 형태, 키 없음·거절, 판정자 선택, 비교 판정이 결과를 바꾸지 않음·실패 무시). 컨테이너(Linux)에서 ai-service 162건 통과.
+
+합성 비교(2단계와 같은 격리 방식, 계획 Claude Opus 5.5, 결정 판정 Jev, 비교 판정 Claude Opus 5.5 high, 5건 × 2회):
+
+| 합성 TC | 기대 | Jev 결과 (case · coverage 신뢰도) | Claude 판정 결과 (case · coverage 신뢰도) |
+| --- | --- | --- | --- |
+| 정상 저장 | P | 미판정 ×2 (P .91/.92 · COMPLETE .79/.77) | **P ×2** (P .93 · COMPLETE .90) |
+| 오류 저장 | F | **F ×2** (F .97) | 미판정 ×2 (F .88) |
+| 정상 상세 조회 | P | 미판정 ×2 (P .89 · .80/.82) | **P ×2** (P .93 · COMPLETE .90) |
+| 오류 상세 조회 | F | 미판정 ×2 (F .97/.99, scope .76/.61) | 미판정 ×2 (F .88) |
+| 시험 파일 미제공 | 미판정 | NEEDS_CONTEXT ×2 (판정 전 중지) | 같음 |
+
+- 확정 판정이 맞은 건수: Jev 4/10, Claude 6/10. F→P 오판은 둘 다 0건.
+- 판정이 실행된 8건에서 **두 판정 모두 선택(P/F)은 8건 전부 기대와 같았다.** 차이는 신뢰도 숫자가 기준 .9를 넘었는지뿐이다. Jev는 coverage 신뢰도가 낮아 P를 막았고, Claude는 F의 case 신뢰도를 .88로 답해 F를 막았다.
+- Claude는 모든 긍정 답에 실제 증거 id(클릭 기록·클릭 후 화면)를 인용했고 낮춰진 답은 없었다. 이유 문장도 결정적 관찰(예: "'저장 완료' 대신 '저장 실패: 서버 오류'")을 짚었다.
+- Claude 신뢰도는 회차가 바뀌어도 P .93, F .88로 거의 고정이었다. 자기 보고 신뢰도는 보정된 확률이 아니므로 .9 기준과의 관계를 이 결과로 해석하지 않는다. 기준을 낮춰 통과시키지 않았다.
+- 합성 화면 5종은 판정이 쉬운 사례라 판정자 간 정확도 차이를 가리지 못한다. 실제 제품 화면·애매한 기대 결과에서 다시 비교해야 한다.
+- 비용·시간: Claude 판정 1회 입력 약 4.6천·출력 약 370 토큰(약 $0.026). Jev와 동시에 실행되어 TC 1건 시간은 12~19초.
+- 결과 원본: `output/test-execution/claude-judge-shadow-2026-12-05.json`. 이 파일의 `claudeJudge.reason` 문구가 "Jev 증거 평가"로 적힌 것은 평가 스크립트의 판정자 이름 표시 오류이며 이후 수정했다(선택·신뢰도 값은 Claude 응답).
+- 재실행: `ai-service/verify_execution_claude.py --claude-judge`(`EVAL_REPEAT`로 반복).
+
+결정이 필요한 사항(코드 미반영): 두 판정자가 같은 선택을 하고 각각 근거를 인용했을 때 이를 확정 조건으로 쓸지(예: 둘 다 F이고 대상·수행 근거가 있으면 결함 후보로 확정), 아니면 지금처럼 각 판정자의 신뢰도 .9 기준만 쓸지는 판정 정책이므로 사용자 결정 후 구현한다.

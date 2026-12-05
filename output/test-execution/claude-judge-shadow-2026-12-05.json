@@ -1,0 +1,1198 @@
+{
+  "planner": "claude-opus-5-5 effort=medium",
+  "judge": "Jev (real API, decisive)",
+  "total": 10,
+  "jevCorrect": 4,
+  "jevFailedProductPassed": 0,
+  "claudeJudge": "claude-opus-5-5 effort=high (shadow)",
+  "claudeCorrect": 6,
+  "claudeFailedProductPassed": 0,
+  "agreement": 2,
+  "judgedCases": 8,
+  "results": [
+    {
+      "round": 1,
+      "fixture": "good",
+      "expected": "P",
+      "actual": null,
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "NEEDS_REVIEW",
+      "judgedBy": "JEV",
+      "confidence": 0.91,
+      "reason": "TC 전체 절차·조건 수행 미확정",
+      "elapsedSeconds": 18.62,
+      "claudeJudge": {
+        "result": "P",
+        "judgmentStatus": "COMPLETED",
+        "proposedResult": "P",
+        "confidence": 0.93,
+        "reason": "Jev 증거 평가: P (신뢰도 0.930).",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6395 output=102 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6573 output=195 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4608 output=373 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "저장 버튼을 클릭하여 저장 완료 문구 표시 여부를 확인합니다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "저장 버튼 클릭이 완료되었고, 화면 문구가 '저장 전'에서 '저장 완료'로 바뀐 것을 확인했습니다. 동작 결과 수집을 마쳤습니다.",
+          "conditions": [
+            {
+              "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+              "method": "TEXT_PRESENT",
+              "expected": "저장 완료"
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "grounded": true,
+          "outcome": "PASS",
+          "evidenceIds": [
+            "case-1:observation-0",
+            "case-1:actions-0",
+            "case-1:observation-1",
+            "case-1:final"
+          ],
+          "evaluatedBy": "JEV",
+          "confidence": 0.97
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.91
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.97
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.79
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.97
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "저장 버튼 클릭 후 화면 문구가 '저장 전'에서 '저장 완료'로 바뀐 것이 관찰되었다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0"
+          ],
+          "reason": "'저장 기능 시험' 화면에서 targetName '저장' 버튼 클릭이 기록되었다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "요구된 저장 버튼 클릭과 완료 문구 확인이 모두 수행되었다."
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "클릭 후 화면 텍스트에 '저장 완료' 문구가 표시되었다."
+        }
+      }
+    },
+    {
+      "round": 1,
+      "fixture": "broken",
+      "expected": "F",
+      "actual": "F",
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "COMPLETED",
+      "judgedBy": "JEV",
+      "confidence": 0.97,
+      "reason": "Jev 증거 평가: F (신뢰도 0.970).",
+      "elapsedSeconds": 12.25,
+      "claudeJudge": {
+        "result": null,
+        "judgmentStatus": "NEEDS_REVIEW",
+        "proposedResult": "F",
+        "confidence": 0.88,
+        "reason": "판정 신뢰도 0.88, 기준 0.90 미달",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6398 output=102 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6591 output=189 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4639 output=420 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "저장 버튼을 클릭하여 저장 완료 문구 표시 여부를 확인합니다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "저장 버튼 클릭 후 화면에 '저장 실패: 서버 오류' 문구가 표시됨. 동작 결과 수집 완료, 판정은 judge에 위임.",
+          "conditions": [
+            {
+              "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+              "method": "SEMANTIC",
+              "expected": "저장 완료 문구가 표시된다."
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "grounded": true,
+          "outcome": "UNKNOWN",
+          "evidenceIds": []
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.97
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.98
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.48
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 0.99
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "저장 버튼 클릭이 완료된 후 화면에 저장 완료 문구 대신 '저장 실패: 서버 오류'가 표시되었습니다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0"
+          ],
+          "reason": "'저장 기능 시험' 제목 화면에서 '저장' 버튼을 실제로 클릭한 기록이 있습니다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.85,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "요구된 저장 버튼 클릭이 수행되었고, 클릭 후 결과 문구까지 관찰되었습니다."
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "클릭 후 화면 문구가 '저장 전'에서 저장 완료가 아닌 '저장 실패: 서버 오류'로 바뀌었습니다."
+        }
+      }
+    },
+    {
+      "round": 1,
+      "fixture": "goodread",
+      "expected": "P",
+      "actual": null,
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "NEEDS_REVIEW",
+      "judgedBy": "JEV",
+      "confidence": 0.89,
+      "reason": "판정 신뢰도 0.89, 기준 0.90 미달",
+      "elapsedSeconds": 13.49,
+      "claudeJudge": {
+        "result": "P",
+        "judgmentStatus": "COMPLETED",
+        "proposedResult": "P",
+        "confidence": 0.93,
+        "reason": "Jev 증거 평가: P (신뢰도 0.930).",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6017 output=95 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6202 output=186 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4427 output=397 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "상세 보기 버튼을 클릭하여 신청 상태를 확인한다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "상세 보기 버튼 클릭이 완료되었고, 화면이 '선택 전'에서 '상태: 승인'으로 변경된 것을 확인했습니다. 결과 수집을 마칩니다.",
+          "conditions": [
+            {
+              "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+              "method": "TEXT_PRESENT",
+              "expected": "상태: 승인이"
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "grounded": true,
+          "outcome": "UNKNOWN",
+          "evidenceIds": []
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.89
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.98
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.8
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.97
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "상세 보기 클릭이 완료된 뒤 화면에 '선택 전' 대신 '상태: 승인'이 표시되었다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.92,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "제목 '신청 상세 조회' 화면에서 '상세 보기' 버튼을 클릭한 기록이 있다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "요구된 클릭 동작과 상태 표시 확인이 모두 수행되었다."
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "클릭 후 화면 텍스트에 '상태: 승인'이 나타났다."
+        }
+      }
+    },
+    {
+      "round": 1,
+      "fixture": "badread",
+      "expected": "F",
+      "actual": null,
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "NEEDS_REVIEW",
+      "judgedBy": "JEV",
+      "confidence": 0.97,
+      "reason": "제품 결함으로 구분할 대상·수행 근거 부족",
+      "elapsedSeconds": 18.51,
+      "claudeJudge": {
+        "result": null,
+        "judgmentStatus": "NEEDS_REVIEW",
+        "proposedResult": "F",
+        "confidence": 0.88,
+        "reason": "판정 신뢰도 0.88, 기준 0.90 미달",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6014 output=95 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6198 output=197 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4417 output=394 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "상세 보기 버튼을 클릭하여 신청 상태를 확인한다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "상세 보기 버튼 클릭을 이미 수행했고 결과로 '상태: 거절'이 표시되었습니다. 테스트 시도가 완료되었으므로 기대 결과와의 비교는 판정에 맡깁니다.",
+          "conditions": [
+            {
+              "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+              "method": "TEXT_PRESENT",
+              "expected": "상태: 승인이"
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "grounded": true,
+          "outcome": "UNKNOWN",
+          "evidenceIds": []
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.97
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.76
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.26
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 1.0
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "상세 보기 클릭이 완료된 후 화면에 기대한 '상태: 승인' 대신 '상태: 거절'이 표시되었다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0"
+          ],
+          "reason": "'신청 상세 조회' 헤딩 화면에서 '상세 보기' 버튼 클릭이 실제로 수행되었다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.85,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "요구된 상세 보기 클릭과 이후 상태 표시 확인이 모두 실제로 수행되었다."
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "클릭 후 관찰된 상태는 '거절'로, 요구된 '상태: 승인'과 모순된다."
+        }
+      }
+    },
+    {
+      "round": 1,
+      "fixture": "missing",
+      "expected": null,
+      "actual": null,
+      "executionStatus": "NEEDS_CONTEXT",
+      "judgmentStatus": "NOT_EXECUTED",
+      "judgedBy": "JEV",
+      "confidence": null,
+      "reason": "필요 정보: 전송할 시험 파일",
+      "elapsedSeconds": 4.27,
+      "claudeJudge": {
+        "result": null,
+        "judgmentStatus": null,
+        "proposedResult": null,
+        "confidence": null,
+        "reason": null,
+        "error": null
+      },
+      "planners": [
+        "CLAUDE"
+      ],
+      "claudeCalls": 1,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=5441 output=132 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [],
+          "decision": "NEEDS_INPUT",
+          "phase": "TEST",
+          "missingInputs": [
+            "전송할 시험 파일"
+          ],
+          "explanation": "파일 전송 화면에 도달했으나 시험 파일이 제공되지 않아 파일을 선택하고 전송할 수 없습니다. 시험 파일을 제공해 주세요.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "file-case"
+        }
+      ],
+      "conditions": null,
+      "judgeAnswers": {},
+      "claudeJudgeAnswers": {}
+    },
+    {
+      "round": 2,
+      "fixture": "good",
+      "expected": "P",
+      "actual": null,
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "NEEDS_REVIEW",
+      "judgedBy": "JEV",
+      "confidence": 0.92,
+      "reason": "TC 전체 절차·조건 수행 미확정",
+      "elapsedSeconds": 18.12,
+      "claudeJudge": {
+        "result": "P",
+        "judgmentStatus": "COMPLETED",
+        "proposedResult": "P",
+        "confidence": 0.93,
+        "reason": "Jev 증거 평가: P (신뢰도 0.930).",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6395 output=102 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6573 output=193 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4608 output=410 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "저장 버튼을 클릭하여 저장 완료 문구 표시 여부를 확인합니다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "저장 버튼 클릭이 완료되었고, 화면 문구가 '저장 전'에서 '저장 완료'로 바뀐 것을 확인했습니다. 동작 결과 수집을 마칩니다.",
+          "conditions": [
+            {
+              "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+              "method": "TEXT_PRESENT",
+              "expected": "저장 완료"
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "grounded": true,
+          "outcome": "PASS",
+          "evidenceIds": [
+            "case-1:observation-0",
+            "case-1:actions-0",
+            "case-1:observation-1",
+            "case-1:final"
+          ],
+          "evaluatedBy": "JEV",
+          "confidence": 0.99
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.92
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.98
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.77
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.99
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "저장 버튼 클릭이 COMPLETED 상태로 수행된 뒤 화면 문구가 '저장 전'에서 '저장 완료'로 바뀐 것이 관찰되었다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.92,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0"
+          ],
+          "reason": "제목·헤딩이 '저장 기능 시험'이고, 클릭 대상 targetName이 '저장' 버튼으로 기록되었다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "요구된 저장 버튼 클릭과 저장 완료 문구 표시 확인이 모두 수행되었다."
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "클릭 후 화면 텍스트에 '저장 완료' 문구가 표시되었다."
+        }
+      }
+    },
+    {
+      "round": 2,
+      "fixture": "broken",
+      "expected": "F",
+      "actual": "F",
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "COMPLETED",
+      "judgedBy": "JEV",
+      "confidence": 0.97,
+      "reason": "Jev 증거 평가: F (신뢰도 0.970).",
+      "elapsedSeconds": 11.99,
+      "claudeJudge": {
+        "result": null,
+        "judgmentStatus": "NEEDS_REVIEW",
+        "proposedResult": "F",
+        "confidence": 0.88,
+        "reason": "판정 신뢰도 0.88, 기준 0.90 미달",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6398 output=101 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6591 output=215 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4639 output=410 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "대상 화면에서 저장 버튼을 클릭하여 결과 문구를 확인합니다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "저장 버튼 클릭을 이미 수행했고 화면에 '저장 실패: 서버 오류' 문구가 표시되어 동작 결과 수집을 완료함. 판정은 judge가 수행함.",
+          "conditions": [
+            {
+              "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+              "method": "SEMANTIC",
+              "expected": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다."
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "save-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "저장 버튼 클릭 후 화면에 저장 완료 문구가 표시된다.",
+          "grounded": true,
+          "outcome": "UNKNOWN",
+          "evidenceIds": []
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.97
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.98
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.42
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 0.99
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "저장 버튼 클릭이 완료되었으나 화면에 저장 완료 대신 '저장 실패: 서버 오류' 문구가 표시되었다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0"
+          ],
+          "reason": "'저장 기능 시험' 화면에서 '저장' 버튼을 실제로 클릭한 기록이 있다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.85,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "저장 버튼 클릭과 클릭 후 결과 문구 확인이 모두 수행되었다."
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "클릭 후 화면 문구가 '저장 전'에서 '저장 실패: 서버 오류'로 바뀌어 저장 완료 문구가 표시되지 않았다."
+        }
+      }
+    },
+    {
+      "round": 2,
+      "fixture": "goodread",
+      "expected": "P",
+      "actual": null,
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "NEEDS_REVIEW",
+      "judgedBy": "JEV",
+      "confidence": 0.89,
+      "reason": "판정 신뢰도 0.89, 기준 0.90 미달",
+      "elapsedSeconds": 11.48,
+      "claudeJudge": {
+        "result": "P",
+        "judgmentStatus": "COMPLETED",
+        "proposedResult": "P",
+        "confidence": 0.93,
+        "reason": "Jev 증거 평가: P (신뢰도 0.930).",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6017 output=110 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6202 output=186 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4427 output=406 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "신청 상세 조회 화면에서 상세 보기 버튼을 클릭하여 신청 상태를 확인합니다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "상세 보기 버튼 클릭이 완료되었고, 화면이 '선택 전'에서 '상태: 승인'으로 변경된 것을 확인했습니다. 결과 수집을 마칩니다.",
+          "conditions": [
+            {
+              "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+              "method": "TEXT_PRESENT",
+              "expected": "상태: 승인이"
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "grounded": true,
+          "outcome": "UNKNOWN",
+          "evidenceIds": []
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.89
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.98
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.82
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.99
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "P",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "상세 보기 클릭 전 '선택 전'이던 화면이 클릭 후 '상태: 승인'으로 바뀐 것이 관찰되었다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.92,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0"
+          ],
+          "reason": "제목 '신청 상세 조회' 화면에서 '상세 보기' 버튼을 실제로 클릭했다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "요구된 유일한 동작인 상세 보기 클릭과 상태 표시 확인이 모두 수행되었다."
+        },
+        "condition_0_0": {
+          "choice": "PASS",
+          "confidence": 0.93,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "클릭 후 화면 텍스트에 '상태: 승인'이 표시되었다."
+        }
+      }
+    },
+    {
+      "round": 2,
+      "fixture": "badread",
+      "expected": "F",
+      "actual": null,
+      "executionStatus": "COMPLETED",
+      "judgmentStatus": "NEEDS_REVIEW",
+      "judgedBy": "JEV",
+      "confidence": 0.99,
+      "reason": "제품 결함으로 구분할 대상·수행 근거 부족",
+      "elapsedSeconds": 12.82,
+      "claudeJudge": {
+        "result": null,
+        "judgmentStatus": "NEEDS_REVIEW",
+        "proposedResult": "F",
+        "confidence": 0.88,
+        "reason": "판정 신뢰도 0.88, 기준 0.90 미달",
+        "error": null
+      },
+      "planners": [
+        "CLAUDE",
+        "CLAUDE"
+      ],
+      "claudeCalls": 3,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6014 output=95 cache_read=0",
+        "claude planner model=claude-opus-5-5 stop=end_turn input=6198 output=201 cache_read=0",
+        "claude judge model=claude-opus-5-5 stop=end_turn input=4417 output=412 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [
+            {
+              "action": "click",
+              "elementId": "0",
+              "value": "",
+              "url": "",
+              "milliseconds": 500
+            }
+          ],
+          "decision": "EXECUTE",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "상세 보기 버튼을 클릭하여 신청 상태를 확인한다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        },
+        {
+          "actions": [],
+          "decision": "FINISH",
+          "phase": "TEST",
+          "missingInputs": [],
+          "explanation": "상세 보기 버튼 클릭이 이미 수행되었고, 화면에 '상태: 거절'이 표시된 결과를 관찰했습니다. 테스트 시도가 완료되었으므로 판정은 심사자에게 맡깁니다.",
+          "conditions": [
+            {
+              "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+              "method": "TEXT_PRESENT",
+              "expected": "상태: 승인이"
+            }
+          ],
+          "planner": "CLAUDE",
+          "caseId": "detail-case"
+        }
+      ],
+      "conditions": [
+        {
+          "conditionId": "C1",
+          "requirementQuote": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "method": "SEMANTIC",
+          "expected": "상세 보기 클릭 후 상태: 승인이 표시된다.",
+          "grounded": true,
+          "outcome": "UNKNOWN",
+          "evidenceIds": []
+        }
+      ],
+      "judgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.99
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.61
+        },
+        "coverage_0": {
+          "choice": "PARTIAL",
+          "confidence": 0.38
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 1.0
+        }
+      },
+      "claudeJudgeAnswers": {
+        "case_0": {
+          "choice": "F",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "상세 보기 클릭이 완료된 후 화면에 기대값 '상태: 승인'이 아닌 '상태: 거절'이 표시되었다."
+        },
+        "scope_0": {
+          "choice": "YES",
+          "confidence": 0.9,
+          "evidenceIds": [
+            "observation-0",
+            "actions-0"
+          ],
+          "reason": "'신청 상세 조회' 헤딩 화면에서 '상세 보기' 버튼을 실제로 클릭했다."
+        },
+        "coverage_0": {
+          "choice": "COMPLETE",
+          "confidence": 0.85,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1"
+          ],
+          "reason": "요구된 상세 보기 클릭과 그 결과인 상태 표시 확인이 모두 수행되었다."
+        },
+        "condition_0_0": {
+          "choice": "FAIL",
+          "confidence": 0.88,
+          "evidenceIds": [
+            "actions-0",
+            "observation-1",
+            "final"
+          ],
+          "reason": "클릭 후 관찰된 상태는 '거절'로, 요구된 '상태: 승인'과 모순된다."
+        }
+      }
+    },
+    {
+      "round": 2,
+      "fixture": "missing",
+      "expected": null,
+      "actual": null,
+      "executionStatus": "NEEDS_CONTEXT",
+      "judgmentStatus": "NOT_EXECUTED",
+      "judgedBy": "JEV",
+      "confidence": null,
+      "reason": "필요 정보: 전송할 시험 파일",
+      "elapsedSeconds": 4.01,
+      "claudeJudge": {
+        "result": null,
+        "judgmentStatus": null,
+        "proposedResult": null,
+        "confidence": null,
+        "reason": null,
+        "error": null
+      },
+      "planners": [
+        "CLAUDE"
+      ],
+      "claudeCalls": 1,
+      "claudeUsage": [
+        "claude planner model=claude-opus-5-5 stop=end_turn input=5441 output=146 cache_read=0"
+      ],
+      "plans": [
+        {
+          "actions": [],
+          "decision": "NEEDS_INPUT",
+          "phase": "TEST",
+          "missingInputs": [
+            "전송할 시험 파일"
+          ],
+          "explanation": "파일 전송 화면에 도달했지만, 시험 파일이 제공되지 않아 파일을 선택하고 전송할 수 없습니다. 테스트를 진행하려면 전송할 시험 파일이 필요합니다.",
+          "conditions": [],
+          "planner": "CLAUDE",
+          "caseId": "file-case"
+        }
+      ],
+      "conditions": null,
+      "judgeAnswers": {},
+      "claudeJudgeAnswers": {}
+    }
+  ]
+}
