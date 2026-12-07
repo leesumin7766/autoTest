@@ -60,3 +60,11 @@ README·`docs/MANUAL_REVIEW.md`·AGENT.md의 "외부 LLM 미사용", "manual-rev
 - 그대로 둔 것: 화면(caddy `autotest-web:main-pc-session`)·auth-service 는 main 에 합쳐지지 않은 `codex/auth-server` 브랜치 이미지라 다시 빌드하지 않았다. 새 06 화면은 개발 화면 서버에서만 보인다.
 - Claude 모드: mock(유효한 API 키 없음).
 - 롤백: `autotest-test-management-service:busy-details-20261130` 로 되돌리고 manual-review-service 중지. DB 는 위 백업으로 복원(V31~V33 표는 새 기능 전용이라 남겨 둬도 이전 버전 동작에는 영향 없음).
+
+**2026-12-07 2차 — 화면까지 운영 반영 (커밋 `65d8a4ce` 기능, `55ffa3a8` 로그인 브랜치 합침)**
+- 운영 화면·auth-service 가 쓰던 `codex/auth-server` 를 이 브랜치에 합치고, 합친 코드로 화면(`autotest-web:manual-defect-20261207`)과 TMS(`autotest-test-management-service:manual-defect-20261207-2`)를 다시 빌드해 교체했다.
+- 실행 명령(메인 PC 설정 포함):
+  `docker compose -p autotest-prodverify --env-file .runtime/dev-document-publish/.runtime/authverify.env -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.main-pc.yml -f .runtime/manual-defect.compose.yml --profile manual-review up -d --no-deps --no-build caddy test-management-service manual-review-service`
+- auth-service(`server-four-character`)·api-gateway(`authverify`)·ai-service(`main-1e8eff0d`)는 실행 중 이미지 유지.
+- 확인: https://localhost:18443 과 https://210.96.71.206:18443 200, 새 화면 번들(시험 세트 요약·06 판정 문구·로그인) 제공, TMS healthy, 로그인 화면 표시. 로그인 후 화면은 사용자 계정으로 확인 필요.
+- 롤백: caddy → `autotest-web:main-pc-session`, TMS → `autotest-test-management-service:busy-details-20261130`, manual-review-service 중지.
