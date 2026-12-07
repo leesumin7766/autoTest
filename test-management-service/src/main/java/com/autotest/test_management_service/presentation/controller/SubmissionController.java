@@ -91,7 +91,8 @@ public class SubmissionController {
         boolean closed = "PENDING".equals(delivery.status()) || "DELIVERED".equals(delivery.status())
                 || (delivery.attempts() > 0 && !"BLOCKED".equals(delivery.status())
                     && !"NOT_READY".equals(delivery.status()));
-        if (closed) {
+        // New roles are outside the AI delivery, so their replacement is not closed by it.
+        if (closed && role.isCorePipelineRole()) {
             throw new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.STATE_CONFLICT);
         }
         SubmittedDocument document = submissionService.replaceFailedDocument(

@@ -11,10 +11,12 @@ import { MenuTcPanel } from './MenuTcPanel'
 import { TestExecutionPanel } from './TestExecutionPanel'
 import { ExecutionReviewPanel } from './ExecutionReviewPanel'
 import { ManualReviewPanel } from './ManualReviewPanel'
+import { TestSetSummaryPanel } from './TestSetSummaryPanel'
 import { PreflightWarningDetails, type PreflightDiagnostics, type PreflightWarning } from './PreflightWarningDetails'
 
-type Role = 'AGREEMENT' | 'FUNCTION_LIST' | 'MANUAL'
+type Role = 'CONSULTATION' | 'AGREEMENT' | 'FUNCTION_LIST' | 'MANUAL' | 'PRODUCT_INFO' | 'PRODUCT_DESCRIPTION'
 type UploadState = 'idle' | 'uploading' | 'success' | 'error'
+type UnresolvedFile = { file: File; reason: string }
 type SubmissionStatus = 'UPLOADED' | 'PARSED' | 'FAILED'
 
 type DocumentResult = {
@@ -55,13 +57,40 @@ type SubmissionResponse = {
   aiDelivery: AiDeliveryResult
 }
 
-const roles: { id: Role; title: string; number: string; description: string }[] = [
-  { id: 'AGREEMENT', title: '시험합의서', number: '01', description: '시험 범위와 합의 기준' },
-  { id: 'FUNCTION_LIST', title: '기능리스트', number: '02', description: '제품 기능과 요구사항' },
-  { id: 'MANUAL', title: '제품 매뉴얼', number: '03', description: '사용 절차와 제품 안내' },
+const roles: { id: Role; title: string; number: string; description: string; required: boolean }[] = [
+  { id: 'CONSULTATION', title: '상담서', number: '01', description: '상담 내용과 요구 사항', required: false },
+  { id: 'AGREEMENT', title: '시험합의서', number: '02', description: '시험 범위와 합의 기준', required: false },
+  { id: 'FUNCTION_LIST', title: '기능리스트', number: '03', description: '제품 기능과 요구사항', required: true },
+  { id: 'MANUAL', title: '사용자 매뉴얼', number: '04', description: '사용 절차와 제품 안내', required: true },
+  { id: 'PRODUCT_INFO', title: '제품 정보 기재사항', number: '05', description: '제품 정보 기재 내용', required: false },
+  { id: 'PRODUCT_DESCRIPTION', title: '제품설명서', number: '06', description: '제품 기능과 사용 방법', required: false },
 ]
 
 const acceptedFiles = '.pdf,.xls,.xlsx,.hwp,.hwpx,.doc,.docx'
+const maxFileBytes = 100 * 1024 * 1024
+
+// 파일명 키워드 규칙. 위에서부터 먼저 맞는 규칙의 종류로 추정한다.
+const roleKeywords: { role: Role; keywords: string[] }[] = [
+  { role: 'PRODUCT_DESCRIPTION', keywords: ['제품설명서', '제품 설명서'] },
+  { role: 'PRODUCT_INFO', keywords: ['기재사항', '제품정보', '제품 정보'] },
+  { role: 'CONSULTATION', keywords: ['상담'] },
+  { role: 'AGREEMENT', keywords: ['합의서'] },
+  { role: 'FUNCTION_LIST', keywords: ['기능리스트', '기능 리스트', '기능목록', '기능 목록', '기능명세'] },
+  { role: 'MANUAL', keywords: ['매뉴얼', '메뉴얼', 'manual', '취급설명서', '사용자설명서', '사용설명서'] },
+]
+
+const guessRole = (filename: string): Role | null => {
+  const name = filename.toLowerCase()
+  return roleKeywords.find(({ keywords }) => keywords.some((keyword) => name.includes(keyword.toLowerCase())))?.role ?? null
+}
+
+const fileProblem = (file: File): string => {
+  if (!acceptedFiles.split(',').some((extension) => file.name.toLowerCase().endsWith(extension))) {
+    return '허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word만 업로드 가능합니다.'
+  }
+  if (file.size > maxFileBytes) return '파일당 최대 100 MB까지 업로드할 수 있습니다.'
+  return ''
+}
 
 const upcomingPages = [
   { id: 'tc-generate', title: 'TC 생성', step: '04', description: '승인된 메뉴트리와 문서 근거로 테스트케이스 초안을 생성하고, 검토·수정 및 자동·수동 시험 구분 후 승인합니다.' },
@@ -113,6 +142,8 @@ function App() {
   const [notice, setNotice] = useState('')
   const [missingCoreRoles, setMissingCoreRoles] = useState<Role[]>([])
   const [pendingUploadRoles, setPendingUploadRoles] = useState<Role[]>([])
+  const [unresolvedFiles, setUnresolvedFiles] = useState<UnresolvedFile[]>([])
+  const [dragging, setDragging] = useState(false)
   const missingDocumentsDialog = useRef<HTMLDialogElement>(null)
   const [aiDelivery, setAiDelivery] = useState<AiDeliveryResult>({
     status: 'NOT_READY', attempts: 0, lastError: null, deliveredAt: null, updatedAt: null, retryable: false, preflight: null,
@@ -268,7 +299,7 @@ function App() {
       setDocuments(nextDocuments)
       setStates(nextStates)
       setErrors(nextErrors)
-      setFiles({});setFileSelectionGeneration(generation=>generation+1);setGeneratedTc(null)
+      setFiles({});setUnresolvedFiles([]);setFileSelectionGeneration(generation=>generation+1);setGeneratedTc(null)
       setSubmissionId(result.submissionId)
       setLookupId(result.submissionId)
       updateAiDelivery(result.aiDelivery)
@@ -293,7 +324,7 @@ function App() {
   useEffect(()=>{
     try{if(/^[1-9]\d*$/.test(memberId))localStorage.setItem('autotest:last-member:v1',memberId)}catch{ /* Optional convenience, not authentication. */ }
     restoreRequest.current?.abort();setSubmissionId('');setLookupId('');setWorkspace(null);setWorkspaceName('새 시험 작업')
-    setDocuments({});setStates({});setErrors({});setFiles({});setGeneratedTc(null);setNotice('')
+    setDocuments({});setStates({});setErrors({});setFiles({});setUnresolvedFiles([]);setGeneratedTc(null);setNotice('')
     setAiDelivery({status:'NOT_READY',attempts:0,lastError:null,deliveredAt:null,updatedAt:null,retryable:false,preflight:null})
     setPage('documents');setVisited(new Set(['documents']));setBusy(false);setRestoring(false)
     let id='';try{id=localStorage.getItem(`autotest:active-workspace:v1:${memberId}`)||''}catch{ /* Optional convenience. */ }
@@ -344,6 +375,7 @@ function App() {
     setLookupId('')
     setFileSelectionGeneration((generation) => generation + 1)
     setFiles({})
+    setUnresolvedFiles([])
     setStates({})
     setDocuments({})
     setErrors({})
@@ -353,13 +385,60 @@ function App() {
 
   const selectedCount = roles.filter(({ id }) => files[id]).length
   const registeredCount = Object.keys(documents).length
+  const requiredReadyCount = roles.filter(({ id, required }) => required && documents[id]?.status === 'PARSED').length
   const validating = aiDelivery.status === 'PENDING' && !aiDelivery.retryable
   const manualReady = Boolean(submissionId && documents.MANUAL?.status === 'PARSED' && !busy)
+  // 시험 세트 요약은 등록된 모든 역할 문서를 본다. 문서가 바뀌면 요약 패널이 서버에서 다시 최신성을 확인한다
+  const summaryParsedCount = Object.values(documents).filter((item) => item?.status === 'PARSED').length
+  const summaryRevision = roles.map(({ id }) => `${documents[id]?.fileId ?? ''}:${documents[id]?.status ?? ''}`).join('|')
   const validationReady = aiDelivery.status === 'DELIVERED' && ['READY', 'READY_WITH_WARNINGS'].includes(aiDelivery.preflight?.decision || '')
   const pageTitle = workflowPages.find(item => item.id === page)?.title || '자료 등록'
   const validationLabel = validating ? 'Jev 문서 검증 중' : aiDelivery.status === 'BLOCKED' ? '검증 차단' : aiDelivery.status === 'FAILED' ? '전달 실패' : validationReady ? aiDelivery.preflight?.decision === 'READY_WITH_WARNINGS' ? '검증 완료 · 경고 있음' : '검증 완료' : '문서 준비 대기'
   const isReplaceable = (document?: DocumentResult) =>
     Boolean(document && (document.status === 'FAILED' || aiDelivery.status === 'BLOCKED'))
+
+  const canStage = (role: Role) => !(documents[role] && !isReplaceable(documents[role]))
+
+  const assignUnresolvedFile = (index: number, role: Role) => {
+    const item = unresolvedFiles[index]
+    if (!item) return
+    if (!canStage(role)) {
+      setNotice('이미 등록된 종류입니다. 실패했거나 교체 가능한 문서의 종류만 고를 수 있습니다.')
+      return
+    }
+    setFiles((current) => ({ ...current, [role]: item.file }))
+    setStates((current) => ({ ...current, [role]: 'idle' }))
+    setErrors((current) => ({ ...current, [role]: '' }))
+    setUnresolvedFiles((current) => current.filter((_, position) => position !== index))
+  }
+
+  const stageBulkFiles = (selected: File[]) => {
+    const problems: string[] = []
+    const accepted = selected.filter((file) => {
+      const problem = fileProblem(file)
+      if (problem) problems.push(`${file.name}: ${problem}`)
+      return !problem
+    })
+    const guesses = accepted.map((file) => ({ file, role: guessRole(file.name) }))
+    const counts = new Map<Role, number>()
+    guesses.forEach(({ role }) => { if (role) counts.set(role, (counts.get(role) ?? 0) + 1) })
+    const staged: Partial<Record<Role, File>> = {}
+    const unresolved: UnresolvedFile[] = []
+    guesses.forEach(({ file, role }) => {
+      if (!role) unresolved.push({ file, reason: '파일명으로 종류를 알 수 없습니다' })
+      else if ((counts.get(role) ?? 0) > 1) unresolved.push({ file, reason: '같은 종류로 여러 파일이 추정되었습니다' })
+      else if (!canStage(role)) unresolved.push({ file, reason: '이미 등록된 종류입니다' })
+      else staged[role] = file
+    })
+    const stagedRoles = Object.keys(staged) as Role[]
+    if (stagedRoles.length) setFiles((current) => ({ ...current, ...staged }))
+    for (const role of stagedRoles) {
+      setStates((current) => ({ ...current, [role]: 'idle' }))
+      setErrors((current) => ({ ...current, [role]: '' }))
+    }
+    if (unresolved.length) setUnresolvedFiles((current) => [...current, ...unresolved])
+    if (problems.length) setNotice(problems.join(' / '))
+  }
 
   return (
     <div className="workspace">
@@ -379,7 +458,7 @@ function App() {
           {workflowPages.map(({ id: value, title: label, step }) =>
             <button key={value} type="button" aria-current={page === value ? 'page' : undefined} onClick={() => navigate(value)}>
               <span className="nav-step">{step}</span>{label}
-              {value === 'documents' && <span className="nav-count">{registeredCount}/3</span>}
+              {value === 'documents' && <span className="nav-count">{registeredCount}/6 · 필수 {requiredReadyCount}/2</span>}
             </button>)}
         </nav>
         <SavedWorkspaces memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} busy={busy} />
@@ -398,7 +477,7 @@ function App() {
       </section>
         </details>
         <button className="quiet-button new-set-button" type="button" onClick={startNewSet} disabled={busy}>＋ 새 문서 세트</button>
-        <p className="sidebar-help">기능리스트·매뉴얼 필수<br />시험합의서 선택</p>
+        <p className="sidebar-help">기능리스트·사용자 매뉴얼 필수<br />상담서·시험합의서·제품 정보·제품설명서 선택</p>
       </aside>
       <main className="workspace-main">
         <div className="workspace-document-tab"><span className="tab-marker" />{pageTitle}<span className="workspace-tab-caption">{restoring?'저장 작업 불러오는 중…':workspace?workspace.name:submissionId?'문서 세트 연결됨':'새 시험 작업'}</span></div>
@@ -411,13 +490,38 @@ function App() {
       <div hidden={page !== 'documents'}>
         <div className="section-heading">
           <div>
-            <h2>문서 선택 <span>{registeredCount} / 3</span></h2>
+            <h2>문서 선택 <span>{registeredCount} / 6 · 필수 {requiredReadyCount} / 2</span></h2>
           </div>
           {submissionId && <button className="text-button" type="button" onClick={startNewSet} disabled={busy}>새 문서 세트</button>}
         </div>
 
+        <div className={`bulk-drop ${dragging ? 'is-dragging' : ''}`}
+          onDragOver={(event) => { event.preventDefault(); if (!busy) setDragging(true) }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => { event.preventDefault(); setDragging(false); if (!busy) stageBulkFiles(Array.from(event.dataTransfer.files)) }}>
+          <label className="file-picker bulk-picker">
+            <input type="file" multiple accept={acceptedFiles} disabled={busy} onChange={(event) => { stageBulkFiles(Array.from(event.target.files ?? [])); event.target.value = '' }} />
+            <span>여러 파일 선택</span>
+          </label>
+          <p>여러 파일을 여기에 끌어다 놓으면 파일명으로 종류를 추정해 각 카드에 넣습니다. 추정하지 못한 파일은 아래에서 종류를 고르세요.</p>
+        </div>
+        {unresolvedFiles.length > 0 && (
+          <div className="unresolved-list" role="group" aria-label="종류 확인 필요">
+            <h3>종류 확인 필요 <span>{unresolvedFiles.length}개</span></h3>
+            {unresolvedFiles.map((item, index) => (
+              <div className="unresolved-row" key={`${item.file.name}-${index}`}>
+                <span className="document-filename">{item.file.name}</span>
+                <span className="unresolved-reason">{item.reason}</span>
+                <select aria-label={`${item.file.name} 문서 종류`} value="" disabled={busy} onChange={(event) => { if (event.target.value) assignUnresolvedFile(index, event.target.value as Role) }}>
+                  <option value="">종류 선택</option>
+                  {roles.map(({ id, title }) => <option key={id} value={id} disabled={!canStage(id)}>{title}</option>)}
+                </select>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="document-list">
-          {roles.map(({ id, title }) => {
+          {roles.map(({ id, title, required }) => {
             const state = states[id] ?? 'idle'
             const document = documents[id]
             const selectedFile = files[id]
@@ -427,7 +531,7 @@ function App() {
                   <div className="document-title-line">
                     <h3>{title}</h3>
                     <span className={`status-label status-${state}`}>
-                      {state === 'uploading' ? '업로드 중' : state === 'success' ? '완료' : state === 'error' ? '오류' : id === 'AGREEMENT' ? '선택' : '필수'}
+                      {state === 'uploading' ? '업로드 중' : state === 'success' ? '완료' : state === 'error' ? '오류' : required ? '필수' : '선택'}
                     </span>
                   </div>
                   <p className="document-filename">{selectedFile?.name || document?.originalFilename || '선택한 파일 없음'}</p>
@@ -485,6 +589,7 @@ function App() {
             {busy ? '업로드·추출 중…' : `자료 업로드·검증${selectedCount ? ` · ${selectedCount}` : ''}`}
           </button>
         </div>
+        {submissionId && <TestSetSummaryPanel key={`summary:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} parsedCount={summaryParsedCount} revision={summaryRevision} active={page === 'documents'} />}
         {manualReady && <div className="manual-review-shortcut"><p>제품 매뉴얼이 등록되었습니다. 오탈자·지원 종료 SW 표기 검토 화면을 확인할 수 있습니다.</p><button type="button" className="primary-button" onClick={() => navigate('manual-review')}>매뉴얼 검토로 이동</button></div>}
         <dialog ref={missingDocumentsDialog} className="dialog tc-dialog" aria-labelledby="missing-documents-title" onCancel={() => setPendingUploadRoles([])}>
           <h2 id="missing-documents-title">필수 문서가 아직 없습니다</h2>

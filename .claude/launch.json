@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "frontend", "run", "dev:local-prod"],
       "port": 5173
+    },
+    {
+      "name": "autotest-frontend-5174",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "frontend", "run", "dev:local-prod", "--", "--port", "5174"],
+      "port": 5174
     }
   ]
 }

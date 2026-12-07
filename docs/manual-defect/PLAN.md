@@ -1,0 +1,62 @@
+# 매뉴얼·프로그램 결함 후보 검출 — 개발 계획
+
+작성일 2026-12-07 · 브랜치 `manual-defect-claude` (main `a19354e5`에서 분기)
+
+## 목표
+
+등록된 상담자료(최대 6종)와 프로그램 관찰 결과를 Claude Opus가 대조해 결함 후보를 고른다. 시험자는 06 매뉴얼 검토 탭에서 후보를 확인하고 결함 대상·품질 특성·정도를 직접 정한다.
+
+## 확정한 결정 (2026-12-07 사용자)
+
+- 외부 LLM 전송 허용. 이번 기능은 Claude Opus(`claude-opus-5-5`)를 쓴다. 문서 1건당 비용 한도는 두지 않지만 비용을 줄이는 구조를 쓴다.
+- 06 오탈자 검사와 프로그램 불일치 검사를 하나의 Claude 파이프라인으로 합친다. 지원 종료 SW는 `lifecycle.json` 코드 판단을 유지한다.
+- 05 시험 실행(로컬 Qwen + Jev)과 메뉴트리 흐름은 이번 범위에서 바꾸지 않는다.
+- 결함 기준은 `manual-review-service/defect-criteria.md`. Claude는 어느 쪽(문서/프로그램)이 틀렸는지 단정하지 않고, 근거 없는 유추를 하지 않는다.
+- 품질 특성과 결함 정도(H/M/L)는 시험자가 정한다.
+- 화면 쪽 사실은 다시 수집하지 않고 승인된 통합 메뉴트리(`functional_menu_jobs`)와 그 스냅샷, 05 실행 결과를 재사용한다.
+
+## 비용 원칙
+
+1. 무료 단계 우선: PDF 텍스트층 추출 → 필요한 페이지만 OCR → 승인 메뉴트리 연결 재사용 → 코드 대조. Claude에는 남은 판단만 보낸다.
+2. 고정 앞부분(결함 기준 + 시험 세트 요약)은 프롬프트 캐싱한다.
+3. 06 페이지 검토처럼 기다려도 되는 작업은 Message Batches(50% 할인)를 쓴다.
+4. 원본 PDF 대신 추출 텍스트를 보낸다. 이미지는 필요한 페이지만 축소해 보낸다.
+5. 구조화 출력으로 형식 오류 재시도를 없앤다.
+6. 입력 지문(파일 SHA·메뉴트리 버전·기준 지문·프롬프트 버전)이 같으면 다시 호출하지 않는다.
+
+## 단계
+
+| 단계 | 내용 | 산출물 |
+|---|---|---|
+| 1 | 상담자료 6종 역할과 01 일괄 등록 화면 | 새 역할 3종(상담서·제품 정보 기재사항·제품설명서), 일괄 선택·종류 추정, 기존 Jev 전달·세트 상태는 그대로 |
+| 2 | 문서 페이지 추출 캐시 | 파일 SHA 기준 페이지별 텍스트·블록 저장, 06·요약이 재사용 |
+| 3 | Claude 연동 기반 | manual-review-service의 Anthropic SDK 클라이언트, 기준 파일 지문, 캐싱·배치·구조화 출력, mock 모드, 외부망 설정 |
+| 4 | 시험 세트 요약(메모리) | 등록 자료를 한 번 읽어 만든 요약 저장·조회·화면 표시, 문서 간 불일치 후보 |
+| 5 | 06 통합 검토 백엔드 | 오탈자(Claude)+지원 종료(코드)+문서/화면 불일치(메뉴트리)+동작 불일치(05) 후보, 새 후보 형식 |
+| 6 | 06 화면 | 검사 항목 선택, 대조 기준 선택, 좌우 근거 카드, 결함 대상·품질 특성·정도 입력 |
+| 7 | 판정 이력 반영 | 확정·기각 이력을 요약에 반영해 같은 후보 반복 방지 |
+| 후속 | 화면 수집 중 수동 관찰 보안 항목(D-SEC-P) | 별도 승인 후 |
+
+## 진행 방식
+
+- 각 단계 전에 `docs/manual-defect/STAGE-n.md`에 범위·변경 파일·완료 기준을 적는다.
+- 구현은 Haiku 개발 에이전트가 하고, 단계마다 검토 담당(Opus)이 코드·테스트를 확인한 뒤 다음 단계로 넘어간다. 검토 결과는 같은 문서의 "검토 기록"에 남긴다.
+- 테스트: `node scripts/run-all-tests.mjs java manual frontend` 등 해당 묶음. 운영 DB·실행 중 서버는 건드리지 않는다.
+- 화면 확인: 개발 화면 서버(`.claude/launch.json`의 `autotest-frontend-5174`, 실제 배정 포트는 시작 로그 확인)는 실행 중인 운영 구성 API에 붙는다. **백엔드 변경은 운영 구성 재빌드 전까지 화면에 반영되지 않는다.** 재빌드·스키마 적용은 백업 후 사용자 승인을 받고 한다.
+- 기존 Flyway 파일은 수정하지 않는다. 새 마이그레이션은 V31부터.
+- 커밋은 사용자 요청 시에 한다.
+
+## 기존 문서와 충돌
+
+README·`docs/MANUAL_REVIEW.md`·AGENT.md의 "외부 LLM 미사용", "manual-review 내부망 전용" 문구는 3단계에서 이 기능 범위로 고친다.
+
+## 배포 기록
+
+**2026-12-07 운영 구성(`autotest-prodverify`) 반영**
+- 백업: `backups/autotest-before-manual-defect-v31-v33-20261207-131146.dump` (V30 시점, 제출 4건).
+- 교체: `test-management-service` → `autotest-test-management-service:manual-defect-20261207`, `manual-review-service` 새로 시작(`autotest-manual-review:manual-defect-20261207`, `manual-review` 프로필). V31·V32·V33 적용 확인.
+- 실행 명령(이 작업 트리에서):
+  `docker compose -p autotest-prodverify --env-file .runtime/dev-document-publish/.runtime/authverify.env -f docker-compose.yml -f docker-compose.prod.yml -f .runtime/manual-defect.compose.yml --profile manual-review up -d --no-deps --no-build manual-review-service test-management-service`
+- 그대로 둔 것: 화면(caddy `autotest-web:main-pc-session`)·auth-service 는 main 에 합쳐지지 않은 `codex/auth-server` 브랜치 이미지라 다시 빌드하지 않았다. 새 06 화면은 개발 화면 서버에서만 보인다.
+- Claude 모드: mock(유효한 API 키 없음).
+- 롤백: `autotest-test-management-service:busy-details-20261130` 로 되돌리고 manual-review-service 중지. DB 는 위 백업으로 복원(V31~V33 표는 새 기능 전용이라 남겨 둬도 이전 버전 동작에는 영향 없음).

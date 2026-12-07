@@ -21,7 +21,10 @@ class ManualReviewServiceTest {
         var jdbc = mock(JdbcTemplate.class);
         var service = new ManualReviewService(jdbc, new ObjectMapper(), repository,
             mock(SubmissionPersistenceService.class), mock(FileStoragePort.class),
-            mock(PlatformTransactionManager.class), "http://localhost:8007", "test-token");
+            mock(PlatformTransactionManager.class), mock(TestSetSummaryService.class),
+            mock(com.autotest.test_management_service.application.testcase.FunctionalMenuService.class),
+            mock(com.autotest.test_management_service.application.testcase.TestExecutionService.class),
+            "http://localhost:8007", "test-token");
         assertThrows(com.autotest.common_lib.exception.CommonException.class, () -> service.get(id, 1, null));
         verifyNoInteractions(jdbc);
         service.close();

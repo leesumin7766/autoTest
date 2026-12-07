@@ -102,6 +102,8 @@ def review_blocks(blocks, suggest, as_of):
 
     for block in blocks:
         found.extend(lifecycle_candidates(block, as_of))
+        if suggest is None:  # typo check turned off: lifecycle only
+            continue
         for start, end in chunks(block['text']):
             inspect(block, start, end)
     catalog = load_catalog()

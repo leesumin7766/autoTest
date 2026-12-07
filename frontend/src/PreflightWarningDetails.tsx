@@ -25,7 +25,8 @@ export type PreflightDiagnostics = {
 }
 
 const roleLabel: Record<string, string> = {
-  AGREEMENT: '시험합의서', FUNCTION_LIST: '기능리스트', MANUAL: '제품 매뉴얼',
+  CONSULTATION: '상담서', AGREEMENT: '시험합의서', FUNCTION_LIST: '기능리스트', MANUAL: '사용자 매뉴얼',
+  PRODUCT_INFO: '제품 정보 기재사항', PRODUCT_DESCRIPTION: '제품설명서',
 }
 
 const choiceLabel: Record<string, string> = {

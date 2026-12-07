@@ -75,7 +75,7 @@ docker compose --profile manual-review build manual-review-service
 docker compose --profile manual-review up -d manual-review-service
 ```
 
-최초 빌드는 패키지와 공식 모델을 다운로드하므로 인터넷 연결이 필요합니다. 모델은 이미지에 포함되며, 준비 단계는 애플리케이션 코드 변경과 분리해 빌드 캐시를 재사용합니다. 실행 시에는 인터넷 접근이 필요하지 않습니다.
+최초 빌드는 패키지와 공식 모델을 다운로드하므로 인터넷 연결이 필요합니다. 모델은 이미지에 포함되며, 준비 단계는 애플리케이션 코드 변경과 분리해 빌드 캐시를 재사용합니다. OCR과 Qwen 실행에는 인터넷이 필요하지 않습니다. Claude 호출(`MANUAL_REVIEW_CLAUDE_MODE=real`)만 외부 API에 접근하며, 기본값 `mock`은 외부 통신을 하지 않습니다.
 
 TMS의 새 API와 DB 마이그레이션까지 배포할 때는 다음 절차도 필요합니다.
 
@@ -97,6 +97,9 @@ Compose가 요구하는 S3 인증 변수와 내부 토큰도 설정되어 있어
 | `PRODUCT_DESCRIPTION_INTERNAL_TOKEN` | 필수. TMS와 같은 내부 토큰 |
 | `OLLAMA_BASE_URL` | `http://ollama:11434` |
 | `MANUAL_REVIEW_QWEN_MODEL` | `qwen3:4b` |
+| `MANUAL_REVIEW_CLAUDE_MODE` | `mock`(네트워크 미사용·가짜 응답). `real`이면 `ANTHROPIC_API_KEY` 필요, 없으면 호출 시 `CLAUDE_NOT_CONFIGURED` |
+| `ANTHROPIC_API_KEY` | `real` 모드에서만 SDK가 읽는다. 코드·이미지에 넣지 않는다 |
+| `MANUAL_REVIEW_CLAUDE_MODEL` | `claude-opus-5-5` |
 | `OCR_CPU_THREADS` | `4` |
 | `OMP_NUM_THREADS`, `MKL_NUM_THREADS` | Docker 이미지/Compose에서 각각 `4` |
 | `OCR_FORCE_ALL_PAGES` | `1`이면 텍스트층이 있어도 모든 페이지를 OCR. 기본 미설정이며 Compose에 노출하지 않은 진단용 옵션 |
