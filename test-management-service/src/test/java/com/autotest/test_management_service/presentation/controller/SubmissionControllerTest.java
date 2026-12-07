@@ -199,7 +199,7 @@ class SubmissionControllerTest {
     void unsupportedUploadFormatStillReturns400() throws Exception {
         doThrow(new com.autotest.test_management_service.exception.TestManagementException(com.autotest.test_management_service.exception.TestManagementErrorCode.DOCUMENT_FORMAT_UNSUPPORTED))
                 .when(submissionService).submit(any(), any(com.autotest.test_management_service.domain.submission.SubmissionType.class), eq(new MemberId(1L)), eq(new ProductId(100L)));
-        MockMultipartFile file = new MockMultipartFile("file", "document.txt", "text/plain", "not allowed".getBytes(StandardCharsets.UTF_8));
+        MockMultipartFile file = new MockMultipartFile("file", "document.csv", "text/csv", "not allowed".getBytes(StandardCharsets.UTF_8));
 
         mockMvc.perform(multipart("/api/submissions")
                         .file(file)
@@ -208,7 +208,7 @@ class SubmissionControllerTest {
                         .header("X-Member-Id", "1"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("DOCUMENT_FORMAT_UNSUPPORTED"))
-                .andExpect(jsonPath("$.message").value("허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word만 업로드 가능합니다."))
+                .andExpect(jsonPath("$.message").value("허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word, TXT만 업로드 가능합니다."))
                 .andExpect(jsonPath("$.traceId").exists());
     }
 

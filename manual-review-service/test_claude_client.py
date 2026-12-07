@@ -153,14 +153,14 @@ class ClaudeClientTest(unittest.TestCase):
 
     def test_importing_module_does_not_load_sdk(self):
         code = ('import sys, claude_client; assert "anthropic" not in sys.modules; '
-                'assert claude_client.defect_criteria()["version"] == "v1"')
+                'assert claude_client.defect_criteria()["version"] == "v2"')
         completed = subprocess.run([sys.executable, '-c', code], cwd=str(HERE), capture_output=True, text=True)
         self.assertEqual(0, completed.returncode, completed.stderr)
 
     def test_criteria_version_and_sha_match_file_bytes(self):
         criteria = cc.defect_criteria()
         raw = (HERE / 'defect-criteria.md').read_bytes()
-        self.assertEqual('v1', criteria['version'])
+        self.assertEqual('v2', criteria['version'])
         self.assertEqual(hashlib.sha256(raw).hexdigest(), criteria['sha256'])
         self.assertIn('결함 후보 선정 기준', criteria['text'])
 

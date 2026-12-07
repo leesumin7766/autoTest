@@ -1,15 +1,10 @@
-"""Defect review tests (stage 5A): chunking, shared system blocks, grounding, batch failures, HTTP contract.
+"""Defect review tests (stage 9): references in system blocks, block chunking, grounding, batch failures, HTTP contract.
 
 No network and no real SDK: real-mode paths patch claude_client functions; mock mode runs end to end.
 """
 import json
 import os
-import subprocess
-import tempfile
 import unittest
-from datetime import date
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -18,17 +13,19 @@ from fastapi.testclient import TestClient
 import app
 import claude_client as cc
 import defect_review as dr
-import page_worker
 
 TOKEN = 'test-token'
-PAGE_TWO = 'Windows 10 Pro 지원 안내입니다. 설치 파일을 실행하세요.'
-PAGE_THREE = 'PrintChaser 설명서 본문입니다.'
-PAGES = [
-    {'page': 2, 'blocks': [{'blockId': '2:0', 'text': PAGE_TWO, 'bbox': [1, 2, 3, 4]}]},
-    {'page': 3, 'blocks': [{'blockId': '3:0', 'text': PAGE_THREE, 'bbox': None}]},
+M1 = 'Windows 10 Pro 지원 안내입니다. 설치 파일을 실행하세요.'
+M2 = 'PrintChaser 설명서 본문입니다.'
+AGREEMENT_TEXT = '시험합의서: 제품명 PrintChaser 2.1, 운영체제 Windows 11 지원.'
+MANUAL_REFERENCE_TEXT = M1 + '\n\n' + M2
+REFERENCES = [
+    {'role': 'AGREEMENT', 'filename': 'agreement.docx', 'text': AGREEMENT_TEXT},
+    {'role': 'MANUAL', 'filename': 'manual.pdf', 'text': MANUAL_REFERENCE_TEXT},
 ]
+TARGETS = [{'role': 'MANUAL', 'filename': 'manual.pdf',
+            'blocks': [{'blockId': 'M-1', 'text': M1}, {'blockId': 'M-2', 'text': M2}]}]
 CONTEXT = {
-    'summary': {'summaryId': 'sum-1', 'output': {'product': None}},
     'screens': {'menuJobId': 'menu-1', 'menuRevision': 2, 'crawlJobId': 'crawl-1',
                 'nodes': [{'id': 'n1', 'kind': 'MENU', 'location': '설정 > 로그인', 'path': '설정>로그인'}],
                 'pages': [{'id': 'pg1', 'url': 'https://example.test/login', 'title': '로그인 화면',
@@ -38,13 +35,18 @@ CONTEXT = {
                                               'steps': '로그인 버튼 클릭', 'expected': '성공', 'result': 'F',
                                               'actualResult': '실패 메시지', 'reason': ''}]},
 }
+# The prepared chunk and the references as verification sees them (as plan() produces them).
+CHUNK = {'customId': 'MANUAL-001', 'role': 'MANUAL', 'filename': 'manual.pdf',
+         'blocks': [{'blockId': 'M-1', 'text': M1}, {'blockId': 'M-2', 'text': M2}], 'blockIds': ['M-1', 'M-2']}
+REFS = {'AGREEMENT': AGREEMENT_TEXT, 'MANUAL': MANUAL_REFERENCE_TEXT}
 ZERO = {'input': 0, 'cacheRead': 0, 'cacheWrite': 0, 'output': 0}
 
 
-def body(checks=('TYPO',), pages=None, context=None):
+def body(checks=('TYPO',), references=None, targets=None, context=None):
     return {'jobId': str(uuid4()), 'attempt': 1, 'checks': list(checks),
-            'pages': PAGES if pages is None else pages,
-            'context': {'summary': {'summaryId': 'sum-1', 'output': {'product': None}}} if context is None else context}
+            'references': REFERENCES if references is None else references,
+            'targets': TARGETS if targets is None else targets,
+            'context': CONTEXT if context is None else context}
 
 
 def request(**changes):
@@ -52,72 +54,83 @@ def request(**changes):
 
 
 def candidate(**changes):
-    value = {'criterionId': 'D-DOC-03', 'targets': ['[사용자취급설명서 p.2]'], 'title': '목차 미제공',
-             'description': '설명', 'documentEvidence': [{'page': 2, 'blockId': '2:0', 'quote': 'Windows 10 Pro 지원'}],
-             'screenEvidence': [], 'executionEvidence': [], 'typo': None, 'coverage': '2쪽 확인',
+    value = {'criterionId': 'D-DOC-03', 'targets': ['[사용자취급설명서 M-1]'], 'title': '목차 미제공',
+             'description': '설명', 'documentEvidence': [{'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro 지원'}],
+             'screenEvidence': [], 'executionEvidence': [], 'typo': None, 'coverage': 'M-1 확인',
              'uncertainty': ''}
     value.update(changes)
     return value
 
 
-def verify(raw_candidates, checks=('DOC_CONTENT', 'DOC_MENU', 'DOC_EXECUTION', 'TYPO'), context=CONTEXT):
-    return dr.verify_chunk({'candidates': raw_candidates}, PAGES, context, dr.criteria_scope(checks))
+def verify(raw_candidates, checks=('DOC_CONTENT', 'DOC_MENU', 'DOC_EXECUTION', 'TYPO', 'DOC_REFERENCE'), context=CONTEXT):
+    return dr.verify_chunk({'candidates': raw_candidates}, CHUNK, REFS, context, dr.criteria_scope(checks))
 
 
 class ChunkingTest(unittest.TestCase):
     @staticmethod
-    def page(number, size=1):
-        return {'page': number, 'blocks': [{'blockId': f'{number}:0', 'text': 'a' * size, 'bbox': None}]}
+    def target(role, sizes, prefix='B'):
+        return {'role': role, 'filename': 'x.docx',
+                'blocks': [{'blockId': f'{prefix}-{number}', 'text': 'a' * size} for number, size in enumerate(sizes, 1)]}
 
-    def test_pages_split_by_character_count(self):
-        chunks = dr.plan_chunks([self.page(1, 25_000), self.page(2, 25_000), self.page(3, 1_000)])
-        self.assertEqual([[1], [2, 3]], [[page['page'] for page in chunk] for chunk in chunks])
+    def test_blocks_split_at_forty_thousand_characters_in_order(self):
+        chunks = dr.plan_chunks([self.target('MANUAL', [25_000, 25_000, 1_000])])
+        self.assertEqual([['B-1'], ['B-2', 'B-3']],
+                         [[block['blockId'] for block in chunk['blocks']] for chunk in chunks])
 
-    def test_pages_split_at_twenty_pages(self):
-        chunks = dr.plan_chunks([self.page(number) for number in range(1, 22)])
-        self.assertEqual([20, 1], [len(chunk) for chunk in chunks])
+    def test_a_chunk_never_mixes_two_targets(self):
+        chunks = dr.plan_chunks([self.target('MANUAL', [100], 'M'), self.target('PRODUCT_DESCRIPTION', [100], 'P')])
+        self.assertEqual([('MANUAL', ['M-1']), ('PRODUCT_DESCRIPTION', ['P-1'])],
+                         [(chunk['role'], [block['blockId'] for block in chunk['blocks']]) for chunk in chunks])
 
-    def test_oversized_page_is_a_chunk_of_its_own(self):
-        chunks = dr.plan_chunks([self.page(1, 100), self.page(2, 50_000), self.page(3, 100)])
-        self.assertEqual([[1], [2], [3]], [[page['page'] for page in chunk] for chunk in chunks])
+    def test_oversized_block_is_a_chunk_of_its_own(self):
+        chunks = dr.plan_chunks([self.target('MANUAL', [100, 50_000, 100])])
+        self.assertEqual([['B-1'], ['B-2'], ['B-3']], [[b['blockId'] for b in chunk['blocks']] for chunk in chunks])
 
-    def test_custom_id_names_first_and_last_page(self):
-        prepared = dr.plan(request(pages=[{'page': 2, 'blocks': []}, {'page': 3, 'blocks': []}]))
-        self.assertEqual(['p2-3'], [chunk['customId'] for chunk in prepared['chunks']])
+    def test_custom_id_is_unique_and_block_ids_name_first_and_last(self):
+        chunks = dr.plan_chunks([self.target('MANUAL', [25_000, 25_000]), self.target('PRODUCT_DESCRIPTION', [10], 'P')])
+        self.assertEqual(['MANUAL-001', 'MANUAL-002', 'PRODUCT_DESCRIPTION-003'], [chunk['customId'] for chunk in chunks])
+        self.assertEqual([['B-1', 'B-1'], ['B-2', 'B-2'], ['P-1', 'P-1']], [chunk['blockIds'] for chunk in chunks])
 
 
 class RequestShapeTest(unittest.TestCase):
-    def test_every_batch_request_shares_system_blocks_and_only_the_last_is_cached(self):
-        pages = [{'page': 2, 'blocks': [{'blockId': '2:0', 'text': 'a' * 25_000}]},
-                 {'page': 3, 'blocks': [{'blockId': '3:0', 'text': 'b' * 25_000}]}]
-        prepared = dr.plan(request(pages=pages))
+    def test_system_blocks_are_criteria_references_then_context_and_only_the_last_is_cached(self):
+        prepared = dr.plan(request())
+        system = prepared['requests'][0][1]['system']
+        self.assertEqual(3, len(system))
+        self.assertEqual(cc.defect_criteria()['text'], system[0]['text'])
+        self.assertIn('<reference role="AGREEMENT" filename="agreement.docx">\n' + AGREEMENT_TEXT, system[1]['text'])
+        self.assertIn('<reference role="MANUAL" filename="manual.pdf">', system[1]['text'])
+        self.assertTrue(system[2]['text'].startswith('<test-set-context>\n{"execution"'))
+        self.assertNotIn('cache_control', system[0])
+        self.assertNotIn('cache_control', system[1])
+        self.assertEqual(cc.CACHE_CONTROL, system[2]['cache_control'])
+
+    def test_every_batch_request_shares_system_blocks(self):
+        targets = [{'role': 'MANUAL', 'filename': 'manual.pdf',
+                    'blocks': [{'blockId': f'M-{n}', 'text': 'a' * 9_000} for n in range(1, 6)]}]
+        prepared = dr.plan(request(targets=targets))  # 5 x 9,000 > 40,000: two chunks
         self.assertEqual(2, len(prepared['requests']))
         systems = [params['system'] for _, params in prepared['requests']]
         self.assertEqual(systems[0], systems[1])
-        self.assertNotIn('cache_control', systems[0][0])
-        self.assertEqual(cc.CACHE_CONTROL, systems[0][-1]['cache_control'])
         for _, params in prepared['requests']:
             self.assertNotIn('fallbacks', params)
             self.assertNotIn('thinking', params)
             self.assertEqual('high', params['output_config']['effort'])
             self.assertEqual(32000, params['max_tokens'])
 
-    def test_context_is_sorted_json_inside_its_tag(self):
-        prepared = dr.plan(request(context=CONTEXT))
-        system = prepared['requests'][0][1]['system'][-1]['text']
-        self.assertTrue(system.startswith('<test-set-context>\n{"execution"'))
-        self.assertIn('"summaryId": "sum-1"', system)
+    def test_reference_block_is_a_placeholder_when_there_are_no_references(self):
+        prepared = dr.plan(request(references=[]))
+        self.assertIn('<references>\n없음\n</references>', prepared['requests'][0][1]['system'][1]['text'])
 
-    def test_previous_decisions_sit_in_the_shared_system_block(self):
+    def test_previous_decisions_sit_in_the_context_block(self):
         previous = [{'criterionId': 'D-DOC-16', 'decision': 'DISMISSED', 'title': '오탈자 후보', 'quote': 'Windows 10 Pro 지원'}]
         prepared = dr.plan(request(context=dict(CONTEXT, previousDecisions=previous)))
         systems = [params['system'] for _, params in prepared['requests']]
-        self.assertEqual(systems[0], systems[-1])
         self.assertIn('"previousDecisions": [{"criterionId": "D-DOC-16", "decision": "DISMISSED"', systems[0][-1]['text'])
         self.assertIn('previousDecisions', dr.INSTRUCTIONS)
 
     def test_missing_previous_decisions_default_to_an_empty_list(self):
-        prepared = dr.plan(request(context=CONTEXT))
+        prepared = dr.plan(request(context={'screens': None, 'execution': None}))
         self.assertIn('"previousDecisions": []', prepared['requests'][0][1]['system'][-1]['text'])
 
     def test_previous_decision_must_be_confirmed_or_dismissed(self):
@@ -125,67 +138,125 @@ class RequestShapeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             request(context=bad)
 
-    def test_oversized_context_is_refused_before_any_call(self):
-        huge = dict(CONTEXT, summary={'summaryId': 'sum-1', 'output': {'text': 'x' * 600_001}})
+    def test_oversized_references_are_refused_before_any_call(self):
+        huge = [{'role': 'MANUAL', 'filename': 'manual.pdf', 'text': 'x' * 600_001}]
         with self.assertRaises(cc.ClaudeInputTooLarge):
-            dr.plan(request(context=huge))
+            dr.plan(request(references=huge))
 
-    def test_user_text_lists_only_scope_criteria_and_block_lines(self):
+    def test_user_text_names_the_target_document_and_lists_block_lines(self):
         prepared = dr.plan(request(checks=('TYPO',)))
         text = prepared['requests'][0][1]['messages'][0]['content']
         self.assertIn('이번 검토에서 쓸 기준 번호: D-DOC-16, D-CON-02, D-CON-03, D-CON-04, OTHER', text)
-        self.assertIn('[2:0] Windows 10 Pro 지원 안내입니다.', text)
-        self.assertIn('<page no="2">', text)
+        self.assertIn('<target role="MANUAL" filename="manual.pdf">', text)
+        self.assertIn('[M-1] Windows 10 Pro 지원 안내입니다.', text)
+
+    def test_reference_only_roles_are_never_targets(self):
+        with self.assertRaises(ValueError):
+            request(targets=[{'role': 'AGREEMENT', 'filename': 'a.docx', 'blocks': [{'blockId': 'A-1', 'text': 'x'}]}])
+
+
+class SchemaTest(unittest.TestCase):
+    def test_schema_serialises_within_the_size_cap(self):
+        self.assertLessEqual(len(json.dumps(dr.SCHEMA)), 3000)
+
+    def test_reference_roles_are_enumerated_once(self):
+        self.assertEqual(1, json.dumps(dr.SCHEMA).count('"AGREEMENT"'))
+
+    def test_eol_criterion_is_never_offered_to_claude(self):
+        self.assertNotIn('D-DOC-19', dr._criteria_ids())
+        enum = dr.SCHEMA['properties']['candidates']['items']['properties']['criterionId']['enum']
+        self.assertNotIn('D-DOC-19', enum)
+        self.assertEqual(35, len(dr._criteria_ids()))  # 34 criteria in sections 4.1~4.3 plus OTHER
 
 
 class CriteriaTest(unittest.TestCase):
-    def test_eol_criterion_is_never_offered_to_claude(self):
-        self.assertNotIn('D-DOC-19', dr._criteria_ids())
-        self.assertNotIn('D-DOC-19', dr.SCHEMA['properties']['candidates']['items']['properties']['criterionId']['enum'])
-        self.assertEqual(35, len(dr._criteria_ids()))  # 34 criteria in sections 4.1~4.3 plus OTHER
-
     def test_scope_follows_the_checks(self):
         self.assertEqual(['D-DOC-16', 'D-CON-02', 'D-CON-03', 'D-CON-04', 'OTHER'], dr.criteria_scope(['TYPO']))
-        self.assertEqual(['D-UI-09', 'D-FN-01', 'OTHER'], dr.criteria_scope(['DOC_EXECUTION', 'DOC_DOC']))
-        self.assertNotIn('D-CON-05', dr.criteria_scope(['DOC_DOC']))
+        self.assertEqual(['D-UI-09', 'D-FN-01', 'OTHER'], dr.criteria_scope(['DOC_EXECUTION']))
+        self.assertEqual(['D-CON-05', 'OTHER'], dr.criteria_scope(['DOC_REFERENCE']))
+        self.assertNotIn('D-CON-05', dr.criteria_scope(['DOC_CONTENT']))
 
 
 class GroundingTest(unittest.TestCase):
-    def test_grounded_document_candidate_gets_bbox_page_and_quote(self):
-        candidates, unverified = verify([candidate()])
+    def test_grounded_target_candidate_gets_block_location_and_quote(self):
+        candidates, unverified = verify([candidate()], checks=('DOC_CONTENT',))
         self.assertEqual([], unverified)
         item = candidates[0]
         self.assertEqual('CLAUDE', item['type'])
-        self.assertEqual('CLAUDE', item['source'])
         self.assertEqual('NEEDS_REVIEW', item['status'])
-        self.assertEqual(2, item['page'])
+        self.assertEqual({'role': 'MANUAL', 'blockId': 'M-1'}, item['location'])
+        self.assertNotIn('page', item)
         self.assertEqual('Windows 10 Pro 지원', item['quote'])
-        self.assertEqual([{'page': 2, 'blockId': '2:0', 'bbox': [1, 2, 3, 4], 'quote': 'Windows 10 Pro 지원'}],
+        self.assertEqual([{'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro 지원'}],
                          item['evidence']['document'])
-        self.assertEqual('설명', item['reason'])
+        self.assertEqual(['[사용자취급설명서 M-1]'], item['targets'])
         self.assertTrue(item['id'].startswith('c-') and len(item['id']) == 22)
 
-    def test_fabricated_or_misplaced_quotes_are_dropped_and_the_rest_kept(self):
-        raw = candidate(documentEvidence=[
-            {'page': 9, 'blockId': '2:0', 'quote': 'Windows 10 Pro'},   # page not in chunk
-            {'page': 2, 'blockId': '9:9', 'quote': 'Windows 10 Pro'},   # block not on page
-            {'page': 2, 'blockId': '2:0', 'quote': '없는 문장'},         # not verbatim
-            {'page': 2, 'blockId': '2:0', 'quote': 'Windows 10 Pro'},   # kept
+    def test_reference_quote_is_verified_against_the_reference_text(self):
+        raw = candidate(criterionId='D-CON-05', documentEvidence=[
+            {'role': 'AGREEMENT', 'blockId': None, 'quote': '운영체제 Windows 11 지원'},
+            {'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro 지원'},
         ])
-        candidates, _ = verify([raw])
-        self.assertEqual([{'page': 2, 'blockId': '2:0', 'bbox': [1, 2, 3, 4], 'quote': 'Windows 10 Pro'}],
+        candidates, unverified = verify([raw], checks=('DOC_REFERENCE',))
+        self.assertEqual([], unverified)
+        self.assertEqual([{'role': 'AGREEMENT', 'blockId': None, 'quote': '운영체제 Windows 11 지원'},
+                          {'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro 지원'}],
                          candidates[0]['evidence']['document'])
 
+    def test_reference_quote_not_in_the_reference_is_dropped(self):
+        raw = candidate(criterionId='D-CON-05', documentEvidence=[
+            {'role': 'AGREEMENT', 'blockId': None, 'quote': '없는 문장'},
+            {'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro 지원'},
+        ])
+        candidates, unverified = verify([raw], checks=('DOC_REFERENCE',))
+        # D-CON-05 는 참고 자료 인용과 검토 대상 인용이 둘 다 남아야 한다(기준 v2 "양쪽 인용 필수")
+        self.assertEqual([], candidates)
+        self.assertEqual('REFERENCE_EVIDENCE_REQUIRED', unverified[0]['reason'])
+
+    def test_mismatch_needs_reference_and_target_evidence(self):
+        only_target = candidate(criterionId='D-CON-05')
+        candidates, unverified = verify([only_target], checks=('DOC_REFERENCE',))
+        self.assertEqual([], candidates)
+        self.assertEqual('REFERENCE_EVIDENCE_REQUIRED', unverified[0]['reason'])
+
+    def test_block_quote_with_a_wrong_or_foreign_block_id_is_dropped(self):
+        raw = candidate(documentEvidence=[
+            {'role': 'MANUAL', 'blockId': 'M-9', 'quote': 'Windows 10 Pro'},     # block not sent
+            {'role': 'AGREEMENT', 'blockId': 'M-1', 'quote': 'Windows 10 Pro'},  # reference-only role has no blocks
+            {'role': 'MANUAL', 'blockId': 'M-2', 'quote': 'Windows 10 Pro'},     # quote not in that block
+            {'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro'},     # kept
+        ])
+        candidates, _ = verify([raw], checks=('DOC_CONTENT',))
+        self.assertEqual([{'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro'}],
+                         candidates[0]['evidence']['document'])
+
+    def test_reference_only_candidate_is_dropped_for_missing_target_evidence(self):
+        raw = candidate(documentEvidence=[{'role': 'AGREEMENT', 'blockId': None, 'quote': '운영체제 Windows 11 지원'}])
+        candidates, unverified = verify([raw], checks=('DOC_CONTENT',))
+        self.assertEqual([], candidates)
+        self.assertEqual('NO_DOCUMENT_EVIDENCE', unverified[0]['reason'])
+
+    def test_targets_naming_reference_documents_are_removed(self):
+        raw = candidate(targets=['[시험합의서 2항]', '[기능리스트 F-1]', '[사용자취급설명서 M-1]'])
+        candidates, _ = verify([raw], checks=('DOC_CONTENT',))
+        self.assertEqual(['[사용자취급설명서 M-1]'], candidates[0]['targets'])
+
+    def test_when_no_target_remains_the_evidence_block_document_is_used(self):
+        raw = candidate(targets=['[시험합의서 2항]'], documentEvidence=[{'role': 'MANUAL', 'blockId': 'M-2', 'quote': 'PrintChaser 설명서'}])
+        candidates, _ = verify([raw], checks=('DOC_CONTENT',))
+        self.assertEqual(['[사용자취급설명서 M-2]'], candidates[0]['targets'])
+
     def test_quote_over_200_characters_is_not_verified(self):
-        long_page = [{'page': 2, 'blocks': [{'blockId': '2:0', 'text': 'a' * 300}]}]
+        long_chunk = {'customId': 'MANUAL-001', 'role': 'MANUAL', 'filename': 'manual.pdf',
+                      'blocks': [{'blockId': 'M-1', 'text': 'a' * 300}], 'blockIds': ['M-1', 'M-1']}
         candidates, unverified = dr.verify_chunk({'candidates': [candidate(
-            documentEvidence=[{'page': 2, 'blockId': '2:0', 'quote': 'a' * 201}])]}, long_page, CONTEXT,
+            documentEvidence=[{'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'a' * 201}])]}, long_chunk, REFS, CONTEXT,
             dr.criteria_scope(['DOC_CONTENT']))
         self.assertEqual([], candidates)
         self.assertEqual('NO_VERIFIED_EVIDENCE', unverified[0]['reason'])
 
     def test_candidate_without_any_verified_evidence_is_unverified_without_quote(self):
-        candidates, unverified = verify([candidate(documentEvidence=[{'page': 2, 'blockId': '2:0', 'quote': '없음'}])])
+        candidates, unverified = verify([candidate(documentEvidence=[{'role': 'MANUAL', 'blockId': 'M-1', 'quote': '없음'}])])
         self.assertEqual([], candidates)
         self.assertEqual({'criterionId': 'D-DOC-03', 'title': '목차 미제공', 'reason': 'NO_VERIFIED_EVIDENCE'},
                          unverified[0])
@@ -234,7 +305,7 @@ class GroundingTest(unittest.TestCase):
         self.assertEqual([], candidates)
         self.assertEqual('PROGRAM_EVIDENCE_REQUIRED', unverified[0]['reason'])
 
-    def test_typo_original_must_be_inside_a_verified_quote(self):
+    def test_typo_original_must_be_inside_a_verified_target_quote(self):
         typo = {'original': '지원', 'suggestion': '지원됨'}
         candidates, _ = verify([candidate(criterionId='D-DOC-16', typo=typo)], checks=('TYPO',))
         self.assertEqual({'original': '지원', 'suggestion': '지원됨'}, candidates[0]['typo'])
@@ -250,15 +321,13 @@ class GroundingTest(unittest.TestCase):
         self.assertEqual([], candidates)
         self.assertEqual('OUT_OF_SCOPE', unverified[0]['reason'])
 
-    def test_other_criterion_is_allowed_with_document_evidence(self):
+    def test_other_criterion_is_allowed_with_target_evidence(self):
         candidates, _ = verify([candidate(criterionId='OTHER')], checks=('TYPO',))
         self.assertEqual('OTHER', candidates[0]['criterionId'])
 
 
-
 # 02 수집만 있고 03 승인 메뉴가 없는 맥락: 메뉴 위치(nodes·rows)는 비고, 수집 페이지(pages)만 화면 근거다
 NO_MENU_CONTEXT = {
-    'summary': {'summaryId': 'sum-1', 'output': {'product': None}},
     'screens': {'menuJobId': None, 'menuRevision': None, 'crawlJobId': 'crawl-1', 'nodes': [],
                 'pages': [{'id': 'page:1', 'url': 'https://example.test/login', 'title': '로그인 화면',
                            'text': '아이디 비밀번호 로그인'}],
@@ -268,10 +337,10 @@ NO_MENU_CONTEXT = {
 
 class PageOnlyScreensTest(unittest.TestCase):
     def test_screens_without_a_menu_are_valid_and_menu_fields_are_optional(self):
-        request = app.DefectReviewRequest.model_validate(body(checks=('DOC_MENU',), context=NO_MENU_CONTEXT))
-        self.assertIsNone(request.context.screens.menuJobId)
-        self.assertIsNone(request.context.screens.menuRevision)
-        self.assertEqual([], request.context.screens.rows)
+        parsed = app.DefectReviewRequest.model_validate(body(checks=('DOC_MENU',), context=NO_MENU_CONTEXT))
+        self.assertIsNone(parsed.context.screens.menuJobId)
+        self.assertIsNone(parsed.context.screens.menuRevision)
+        self.assertEqual([], parsed.context.screens.rows)
 
     def test_page_only_screen_evidence_is_kept_for_a_screen_criterion(self):
         raw = candidate(criterionId='D-CON-01', screenEvidence=[{'kind': 'PAGE', 'id': 'page:1', 'quote': '로그인 화면'}])
@@ -280,25 +349,30 @@ class PageOnlyScreensTest(unittest.TestCase):
         self.assertEqual([{'kind': 'PAGE', 'id': 'page:1', 'label': '로그인 화면', 'quote': '로그인 화면'}],
                          candidates[0]['evidence']['screens'])
 
-    def test_document_only_candidate_without_a_menu_keeps_its_page_evidence(self):
+    def test_document_only_candidate_without_a_menu_keeps_its_block_evidence(self):
         candidates, unverified = verify([candidate()], checks=('DOC_CONTENT',), context=NO_MENU_CONTEXT)
         self.assertEqual([], unverified)
-        self.assertEqual(2, candidates[0]['page'])
+        self.assertEqual({'role': 'MANUAL', 'blockId': 'M-1'}, candidates[0]['location'])
         self.assertEqual([], candidates[0]['evidence']['screens'])
 
     def test_prompt_tells_the_model_to_use_pages_only_when_the_menu_is_missing(self):
         self.assertIn('screens.nodes 와 rows 가 비어 있으면 메뉴 위치 정보 없이 수집 페이지만 있는 것이다', dr.INSTRUCTIONS)
         self.assertIn('메뉴 위치를 추정하지 않는다', dr.INSTRUCTIONS)
-        self.assertEqual('defect-review-v3', dr.DEFECT_PROMPT_VERSION)
+
+    def test_prompt_version_is_v4_and_reference_rule_is_in_the_instructions(self):
+        self.assertEqual('defect-review-v4', dr.DEFECT_PROMPT_VERSION)
+        self.assertIn('D-CON-05', dr.INSTRUCTIONS)
+        self.assertIn('시험합의서는 변경되지 않는다', dr.INSTRUCTIONS)
 
 
 class MockOutputTest(unittest.TestCase):
     def test_mock_candidate_passes_the_same_verification(self):
-        data = dr._mock_output(PAGES[:1])
-        candidates, unverified = dr.verify_chunk(data, PAGES[:1], CONTEXT, dr.criteria_scope(['TYPO']))
+        data = dr._mock_output(CHUNK)
+        candidates, unverified = dr.verify_chunk(data, CHUNK, REFS, CONTEXT, dr.criteria_scope(['TYPO']))
         self.assertEqual([], unverified)
         self.assertEqual('MOCK 후보', candidates[0]['title'])
-        self.assertEqual(dr._normal(PAGE_TWO)[:20], candidates[0]['quote'])
+        self.assertEqual({'role': 'MANUAL', 'blockId': 'M-1'}, candidates[0]['location'])
+        self.assertEqual(dr._normal(M1)[:20], candidates[0]['quote'])
 
 
 class ResultsTest(unittest.TestCase):
@@ -310,71 +384,41 @@ class ResultsTest(unittest.TestCase):
         self.env.stop()
 
     def test_failures_by_kind_and_usage_sum_from_fake_batch_rows(self):
-        pages = [{'page': number, 'blocks': [{'blockId': f'{number}:0', 'text': PAGE_TWO * 1000}]} for number in range(2, 9)]
+        # Seven 9,000-character blocks with a 9,000 chunk limit: one chunk each, MANUAL-001 .. MANUAL-007.
+        patcher = patch.object(dr, 'CHUNK_MAX_CHARS', 9_000); patcher.start(); self.addCleanup(patcher.stop)
+        targets = [{'role': 'MANUAL', 'filename': 'manual.pdf',
+                    'blocks': [{'blockId': f'M-{n}', 'text': 'Windows 10 Pro 지원 ' + 'a' * 8_900} for n in range(1, 8)]}]
         good = {'status': 'succeeded', 'usage': {'input': 10, 'cacheRead': 5, 'cacheWrite': 3, 'output': 2},
-                'data': {'candidates': [candidate(documentEvidence=[{'page': 7, 'blockId': '7:0', 'quote': 'Windows 10 Pro'}])]}}
+                'data': {'candidates': [candidate(documentEvidence=[{'role': 'MANUAL', 'blockId': 'M-6', 'quote': 'Windows 10 Pro'}])]}}
         rows = {
-            'p2-2': {'status': 'errored', 'code': 'CLAUDE_REFUSED'},
-            'p3-3': {'status': 'errored', 'code': 'CLAUDE_TRUNCATED'},
-            'p4-4': {'status': 'errored', 'code': 'CLAUDE_BAD_OUTPUT'},
-            'p5-5': {'status': 'canceled'},
-            'p6-6': {'status': 'expired'},
-            'p7-7': good,
-            'p8-8': dict(good, data={'candidates': []}),
+            'MANUAL-001': {'status': 'errored', 'code': 'CLAUDE_REFUSED'},
+            'MANUAL-002': {'status': 'errored', 'code': 'CLAUDE_TRUNCATED'},
+            'MANUAL-003': {'status': 'errored', 'code': 'CLAUDE_BAD_OUTPUT'},
+            'MANUAL-004': {'status': 'canceled'},
+            'MANUAL-005': {'status': 'expired'},
+            'MANUAL-006': good,
+            'MANUAL-007': dict(good, data={'candidates': []}),
         }
         for row in rows.values():
             row.setdefault('usage', dict(ZERO))
         with patch('claude_client.current_mode', return_value='real'), \
                 patch('claude_client.batch_results', return_value=rows) as results:
-            out = dr.results(request(checks=('TYPO', 'DOC_CONTENT'), pages=pages), 'msgbatch_fake')
+            out = dr.results(request(checks=('TYPO', 'DOC_CONTENT'), targets=targets), 'msgbatch_fake')
         self.assertEqual(['CLAUDE_REFUSED', 'CLAUDE_TRUNCATED', 'CLAUDE_ERRORED', 'CLAUDE_CANCELED', 'CLAUDE_EXPIRED'],
                          [failure['code'] for failure in out['failures']])
-        self.assertEqual([2], out['failures'][0]['pages'])
+        self.assertEqual(['M-1', 'M-1'], out['failures'][0]['blockIds'])
+        self.assertEqual('MANUAL', out['failures'][0]['role'])
         self.assertEqual(1, len(out['candidates']))
+        self.assertEqual({'role': 'MANUAL', 'blockId': 'M-6'}, out['candidates'][0]['location'])
         self.assertEqual({'input': 20, 'cacheRead': 10, 'cacheWrite': 6, 'output': 4}, out['usage'])
-        self.assertEqual({'p%d-%d' % (n, n) for n in range(2, 9)}, set(results.call_args[0][1]))
+        self.assertEqual({f'MANUAL-{n:03d}' for n in range(1, 8)}, set(results.call_args[0][1]))
         self.assertEqual(dr.fingerprint(), out['fingerprint'])
 
     def test_fingerprint_names_prompt_criteria_model_and_mode(self):
         with patch('claude_client.current_mode', return_value='real'):
             value = dr.fingerprint()
-        self.assertTrue(value.startswith('defect-review-v3|criteria:'))
+        self.assertTrue(value.startswith('defect-review-v4|criteria:'))
         self.assertTrue(value.endswith('|mode:real'))
-
-
-class PageTypoFlagTest(unittest.TestCase):
-    EXTRACTION = {'blocks': [{'page': 2, 'blockId': '2:0', 'text': 'Windows 10 Pro 지원', 'bbox': None, 'source': 'PDF_TEXT'}],
-                  'pageCount': 3, 'emptyPages': [], 'nativePages': [2], 'ocrPages': [], 'imagePages': []}
-
-    def test_typo_off_runs_lifecycle_only_and_never_calls_qwen(self):
-        with tempfile.TemporaryDirectory() as folder:
-            target, progress = Path(folder, '2.json'), Path(folder, 'progress.json')
-
-            def fake_ocr(command, **kwargs):
-                Path(command[3]).write_text(json.dumps(self.EXTRACTION), encoding='utf-8')
-                return subprocess.CompletedProcess(command, 0)
-
-            with patch('page_worker.subprocess.run', side_effect=fake_ocr), \
-                    patch('page_worker.qwen', side_effect=AssertionError('Qwen must not run')):
-                page_worker.analyze_page('input.pdf', str(target), 2, date(2026, 11, 2), str(progress), typo=False)
-            result = json.loads(target.read_text(encoding='utf-8'))
-        self.assertEqual(0, result['reviewedChunks'])
-        self.assertEqual(0, result['failedChunks'])
-        self.assertEqual([], [item for item in result['candidates'] if item['type'] == 'TYPO'])
-
-    def test_run_page_passes_no_typo_flag_and_dash_without_extraction(self):
-        captured = []
-        with tempfile.TemporaryDirectory() as folder:
-            session = SimpleNamespace(total_pages=3, folder=SimpleNamespace(name=folder), source='input.pdf')
-
-            def fake_run(key, command, timeout=21600):
-                captured.append(command)
-                Path(command[3]).write_text(json.dumps({'status': 'COMPLETED', 'candidates': []}), encoding='utf-8')
-                return 0
-
-            with patch.object(app.runtime, 'session', return_value=session), patch.object(app.runtime, 'run', side_effect=fake_run):
-                app.run_page(uuid4(), 1, 2, date(2026, 11, 2), None, typo=False)
-        self.assertEqual(['-', '--no-typo'], captured[0][-2:])
 
 
 class DefectApiTest(unittest.TestCase):
@@ -396,35 +440,45 @@ class DefectApiTest(unittest.TestCase):
         self.assertEqual(422, response.status_code)
         self.assertEqual({'detail': 'INVALID_DEFECT_REVIEW_INPUT'}, response.json())
 
-    def test_duplicate_pages_are_422(self):
-        pages = PAGES + [PAGES[0]]
-        response = self.client.post('/defect-reviews/batches', headers=self.headers, json=body(pages=pages))
+    def test_retired_doc_doc_check_is_422(self):
+        response = self.client.post('/defect-reviews/batches', headers=self.headers, json=body(checks=('DOC_DOC',)))
+        self.assertEqual(422, response.status_code)
+
+    def test_duplicate_reference_roles_are_422(self):
+        response = self.client.post('/defect-reviews/batches', headers=self.headers,
+                                    json=body(references=REFERENCES + [REFERENCES[0]]))
+        self.assertEqual(422, response.status_code)
+
+    def test_duplicate_block_ids_are_422(self):
+        targets = [{'role': 'MANUAL', 'filename': 'manual.pdf',
+                    'blocks': [{'blockId': 'M-1', 'text': M1}, {'blockId': 'M-1', 'text': M2}]}]
+        response = self.client.post('/defect-reviews/batches', headers=self.headers, json=body(targets=targets))
         self.assertEqual(422, response.status_code)
 
     def test_no_claude_check_is_400(self):
-        response = self.client.post('/defect-reviews/batches', headers=self.headers, json=body(checks=('EOL', 'DOC_DOC')))
+        response = self.client.post('/defect-reviews/batches', headers=self.headers, json=body(checks=('EOL',)))
         self.assertEqual(400, response.status_code)
         self.assertEqual('NO_CLAUDE_CHECKS', response.json()['detail'])
 
-    def test_oversized_context_is_413(self):
-        context = dict(CONTEXT, summary={'summaryId': 'sum-1', 'output': {'text': 'x' * 600_001}})
-        response = self.client.post('/defect-reviews/batches', headers=self.headers, json=body(context=context))
+    def test_oversized_references_are_413(self):
+        references = [{'role': 'MANUAL', 'filename': 'manual.pdf', 'text': 'x' * 600_001}]
+        response = self.client.post('/defect-reviews/batches', headers=self.headers, json=body(references=references))
         self.assertEqual(413, response.status_code)
         self.assertEqual('INPUT_TOO_LARGE', response.json()['detail'])
 
     def test_fingerprint_endpoint(self):
         response = self.client.get('/defect-reviews/fingerprint', headers=self.headers)
         self.assertEqual(200, response.status_code)
-        self.assertIn('defect-review-v3|criteria:', response.json()['fingerprint'])
+        self.assertIn('defect-review-v4|criteria:', response.json()['fingerprint'])
 
     def test_mock_flow_submit_status_results(self):
-        payload = body(checks=('TYPO', 'DOC_DOC'))
+        payload = body(checks=('TYPO', 'DOC_REFERENCE'))
         submitted = self.client.post('/defect-reviews/batches', headers=self.headers, json=payload)
         self.assertEqual(200, submitted.status_code)
         data = submitted.json()
         self.assertTrue(data['batchId'].startswith('mock-'))
         self.assertEqual(24, len(data['batchId']) - len('mock-'))
-        self.assertEqual([{'customId': 'p2-3', 'pages': [2, 3]}], data['chunks'])
+        self.assertEqual([{'customId': 'MANUAL-001', 'role': 'MANUAL', 'blockIds': ['M-1', 'M-2']}], data['chunks'])
         self.assertEqual('mock', data['mode'])
         again = self.client.post('/defect-reviews/batches', headers=self.headers, json=payload).json()
         self.assertEqual(data['batchId'], again['batchId'])
@@ -435,6 +489,7 @@ class DefectApiTest(unittest.TestCase):
         out = results.json()
         self.assertEqual(['MOCK 후보'], [item['title'] for item in out['candidates']])
         self.assertEqual('OTHER', out['candidates'][0]['criterionId'])
+        self.assertEqual({'role': 'MANUAL', 'blockId': 'M-1'}, out['candidates'][0]['location'])
         self.assertEqual([], out['failures'])
         self.assertEqual(data['fingerprint'], out['fingerprint'])
 

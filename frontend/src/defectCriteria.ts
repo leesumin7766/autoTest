@@ -25,7 +25,7 @@ export const criterionNames: Record<string, string> = {
   'D-CON-02': '비일관적인 기능명',
   'D-CON-03': '용어 일관성 미흡',
   'D-CON-04': '언어 일관성 미흡',
-  'D-CON-05': '문서 간 불일치',
+  'D-CON-05': '검토 대상과 참고 자료 불일치',
   'D-CON-06': '제품 식별 정보 미제공·오표시',
   'D-UI-01': '도움말 미제공',
   'D-UI-02': '안내메시지 미제공',
@@ -41,11 +41,11 @@ export const criterionNames: Record<string, string> = {
   REQUEST: '업체 요청',
 }
 
-export type CriterionGroup = 'TYPO' | 'CONTENT' | 'MENU' | 'EXECUTION' | 'SUMMARY_DIFF' | 'REQUEST' | 'EOL' | 'OTHER'
+export type CriterionGroup = 'TYPO' | 'CONTENT' | 'MENU' | 'EXECUTION' | 'REFERENCE_DIFF' | 'REQUEST' | 'EOL' | 'OTHER'
 
 export const criterionGroupLabels: Record<CriterionGroup, string> = {
   TYPO: '오탈자·표기', CONTENT: '설명서 내용', MENU: '화면 불일치', EXECUTION: '실행 불일치',
-  SUMMARY_DIFF: '문서 간 차이', REQUEST: '업체 요청', EOL: '지원 종료', OTHER: '기타',
+  REFERENCE_DIFF: '참고 자료와 다름', REQUEST: '업체 요청', EOL: '지원 종료', OTHER: '기타',
 }
 
 const typoIds = new Set(['D-DOC-16', 'D-CON-02', 'D-CON-03', 'D-CON-04'])
@@ -58,7 +58,7 @@ export function criterionGroup(item: { type?: string; criterionId?: string }): C
   if (id === 'REQUEST') return 'REQUEST'
   if (id === 'D-DOC-19') return 'EOL'
   if (typoIds.has(id)) return 'TYPO'
-  if (id === 'D-CON-05') return 'SUMMARY_DIFF'
+  if (id === 'D-CON-05') return 'REFERENCE_DIFF'
   if (id === 'D-FN-01') return 'EXECUTION'
   if (menuIds.has(id) || /^D-UI-\d\d$/.test(id)) return 'MENU'
   if (/^D-DOC-(0[1-9]|1[0-5])$/.test(id)) return 'CONTENT'
@@ -73,7 +73,8 @@ export const qualityLabels: Record<string, string> = {
 
 export const severityLabels: Record<string, string> = { H: '높음(H)', M: '보통(M)', L: '낮음(L)' }
 
-export const sourceLabels: Record<string, string> = { CLAUDE: 'Claude', CODE: '코드', SUMMARY: '시험 세트 요약' }
+// SUMMARY 는 예전 시험 세트 요약 기반 후보를 보여 주기 위한 이름이다(새 후보에는 나오지 않는다)
+export const sourceLabels: Record<string, string> = { CLAUDE: 'Claude', CODE: '코드', SUMMARY: '예전 시험 세트 요약' }
 
 export const roleLabels: Record<string, string> = {
   AGREEMENT: '시험합의서', FUNCTION_LIST: '기능리스트', MANUAL: '사용자 매뉴얼', CONSULTATION: '상담서',

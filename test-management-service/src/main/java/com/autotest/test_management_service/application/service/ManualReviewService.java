@@ -2,7 +2,6 @@ package com.autotest.test_management_service.application.service;
 
 import com.autotest.common_lib.exception.*;
 import com.autotest.test_management_service.application.productdescription.ProductDescriptionException;
-import com.autotest.test_management_service.application.storage.FileStoragePort;
 import com.autotest.test_management_service.application.testcase.FunctionalMenuService;
 import com.autotest.test_management_service.application.testcase.TestExecutionService;
 import com.autotest.test_management_service.domain.submission.*;
@@ -29,10 +28,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+/**
+ * 매뉴얼 결함 검토(통합). 참고 자료 6종(글자)과 검토 대상(사용자 매뉴얼·제품설명서, 글자)을 입력으로 쓴다.
+ * 1) PREPARING: 검토 대상 글자를 문단 블록으로 나눈다(저장하지 않고 매번 같은 규칙으로 만든다)
+ * 2) EOL: 검토 서비스의 글자 기반 지원 종료 검사
+ * 3) Claude 배치: 제출 1회, batchId 저장, 이어하기는 같은 배치
+ */
 @Service
 public class ManualReviewService {
     private static final Logger logger=LoggerFactory.getLogger(ManualReviewService.class);
-    private static final int MAX_BYTES=50*1024*1024;
     /** 중단 확인을 받지 못한 PAUSING 작업을 이 시간이 지나면 포기한다. 작업 1개가 전체 매뉴얼 검토를 막지 않게 한다 */
     static final Duration STOP_GIVE_UP=Duration.ofMinutes(15);
     /** 검토 서비스 중단 요청 결과. 연결 자체가 안 되면 그쪽에서 처리 중인 작업도 없다 */
@@ -40,33 +44,39 @@ public class ManualReviewService {
     private static final String META="job_id,manual_file_id,filename,status,created_at,updated_at,as_of,error_code,attempt,total_pages,current_page,completed_pages,stage,processor_version,elapsed_ms,attempt_started_at,finished_at";
     /** 통합 검토(options 가 있는 작업): Claude 단계의 결과가 output.claude 로 저장되기 전까지 '대기 중'이다. 일시정지·실패 뒤에도 이어갈 수 있다 */
     private static final String CLAUDE_PENDING="(options IS NOT NULL AND output->'claude' IS NULL) AS claude_pending";
-    static final List<String> CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_DOC","DOC_MENU","DOC_EXECUTION");
-    static final List<String> DEFAULT_CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_DOC");
-    private static final Set<String> CLAUDE_CHECKS=Set.of("TYPO","DOC_CONTENT","DOC_MENU","DOC_EXECUTION");
+    static final List<String> CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_REFERENCE","DOC_MENU","DOC_EXECUTION");
+    static final List<String> DEFAULT_CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_REFERENCE");
+    /** Claude 배치가 필요한 검사 */
+    private static final Set<String> CLAUDE_CHECKS=Set.of("TYPO","DOC_CONTENT","DOC_REFERENCE","DOC_MENU","DOC_EXECUTION");
     /** Claude 배치 대기 상한과 상태 조회 간격 */
     static final Duration CLAUDE_LIMIT=Duration.ofHours(26);
     static final Duration CLAUDE_POLL=Duration.ofSeconds(30);
-    /** 시험 세트 요약 대기 상한과 확인 간격. 테스트에서 줄일 수 있게 패키지에 연다 */
-    static Duration SUMMARY_LIMIT=Duration.ofMinutes(60);
-    static Duration SUMMARY_POLL=Duration.ofSeconds(10);
-    /** 요약이 필요한 검사(Claude 맥락·문서 간 후보). EOL 만 고르면 요약을 확인하지도 만들지도 않는다 */
-    private static final Set<String> SUMMARY_CHECKS=Set.of("TYPO","DOC_CONTENT","DOC_DOC","DOC_MENU","DOC_EXECUTION");
+    /** 블록 규칙 버전. 입력 지문에 들어가므로 규칙을 바꾸면 기존 작업은 오래됨(stale)이 된다 */
+    static final String BLOCK_RULES_VERSION="text-blocks-v1";
+    static final int BLOCK_MAX=1000;
     private static final java.util.regex.Pattern SAFE_ID=java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,100}");
     private static final java.util.regex.Pattern CODE=java.util.regex.Pattern.compile("[A-Z][A-Z0-9_]{0,79}");
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final SubmissionRepository submissions;
     private final SubmissionPersistenceService persistence;
-    private final FileStoragePort storage;
     private final TransactionTemplate tx;
-    private final TestSetSummaryService summaries;
     private final FunctionalMenuService menus;
     private final TestExecutionService executions;
     private final String endpoint,token;
+    private final int referenceMaxChars;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final HttpClient http=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build();
-    private record Input(UUID job,byte[] bytes,LocalDate asOf,int attempt) {}
-    private record State(UUID file,String hash,String status,int attempt,LocalDate asOf,String processor,int total,int completed,String error,boolean claudePending) {}
+    /** 참고 자료 또는 검토 대상 한 문서(글자 포함). 글자는 저장하지 않고 시작·이어하기 실행 안에서만 쓴다 */
+    record Doc(SubmissionType role,UUID fileId,String filename,String text) {}
+    /** 입력 묶음: 참고 자료(6종 중 있는 것), 검토 대상(MANUAL 먼저, 다음 PRODUCT_DESCRIPTION), 입력 지문 */
+    private record Sources(List<Doc> references,List<Doc> targets,String digest) {
+        long chars(){return references.stream().mapToLong(doc->doc.text().length()).sum();}
+    }
+    /** 검토 블록. blockId 는 M-n(사용자 매뉴얼) 또는 P-n(제품설명서) */
+    record Block(String role,String blockId,String text) {}
+    private record Input(UUID job,LocalDate asOf,int attempt,Sources sources) {}
+    private record State(UUID file,String hash,String status,int attempt,LocalDate asOf,String error,boolean claudePending) {}
     /** options 가 있는 작업의 설정과 Claude 배치 상태. options 가 없는 예전 작업이면 null */
     private record Review(UUID submission,long member,ObjectNode options,String batch,String fingerprint) {}
     private record ClaudeEnd(String status,String error) {}
@@ -76,18 +86,19 @@ public class ManualReviewService {
     }
 
     public ManualReviewService(JdbcTemplate jdbc,ObjectMapper mapper,SubmissionRepository submissions,
-            SubmissionPersistenceService persistence,FileStoragePort storage,PlatformTransactionManager manager,
-            TestSetSummaryService summaries,FunctionalMenuService menus,TestExecutionService executions,
+            SubmissionPersistenceService persistence,PlatformTransactionManager manager,
+            FunctionalMenuService menus,TestExecutionService executions,
             @Value("${MANUAL_REVIEW_SERVICE_URL:http://localhost:8007}")String endpoint,
-            @Value("${product-description.internal-token:}")String token) {
+            @Value("${product-description.internal-token:}")String token,
+            @Value("${MANUAL_REVIEW_REFERENCE_MAX_CHARS:300000}")int referenceMaxChars) {
         this.jdbc=jdbc;this.mapper=mapper;this.submissions=submissions;this.persistence=persistence;
-        this.storage=storage;this.tx=new TransactionTemplate(manager);this.summaries=summaries;this.menus=menus;this.executions=executions;
-        this.endpoint=endpoint;this.token=token;
+        this.tx=new TransactionTemplate(manager);this.menus=menus;this.executions=executions;
+        this.endpoint=endpoint;this.token=token;this.referenceMaxChars=referenceMaxChars;
     }
     @jakarta.annotation.PreDestroy public void close(){worker.shutdownNow();}
     @EventListener(ApplicationReadyEvent.class) public void recover(){
         var pending=jdbc.query("SELECT job_id,attempt,as_of FROM manual_review_jobs WHERE status IN ('RUNNING','PAUSING')",
-            (rs,n)->new Input(rs.getObject(1,UUID.class),null,rs.getDate(3).toLocalDate(),rs.getInt(2)));
+            (rs,n)->new Input(rs.getObject(1,UUID.class),rs.getDate(3).toLocalDate(),rs.getInt(2),null));
         for(var in:pending){
             if(stopRemote(in))terminal(in,"INTERRUPTED","SERVER_RESTARTED");
             else pausing(in,"STOP_NOT_CONFIRMED");
@@ -97,40 +108,117 @@ public class ManualReviewService {
         var submission=submissions.findById(SubmissionId.of(id)).orElseThrow(()->new CommonException(CommonErrorCode.RESOURCE_NOT_FOUND));
         if(submission.memberId().value()!=member)throw new CommonException(CommonErrorCode.ACCESS_DENIED);
     }
-    private SubmittedDocument manual(UUID id){
-        return persistence.findDocumentsBySubmissionId(SubmissionId.of(id)).stream().filter(doc->doc.role()==SubmissionType.MANUAL).findFirst().orElse(null);
-    }
-    static void validateManual(SubmittedDocument document){
-        if(document==null||document.status()!=SubmissionStatus.PARSED)throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_DOCUMENT_REQUIRED);
-        if(document.format()!=FileFormat.PDF)throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_PDF_REQUIRED);
-    }
     private void configured(){
         URI uri=URI.create(endpoint);
         if(token.isBlank()||!"http".equals(uri.getScheme())||!Set.of("manual-review-service","localhost","127.0.0.1").contains(uri.getHost()))
             throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_UNAVAILABLE);
     }
     private JsonNode parse(String json){try{return mapper.readTree(json);}catch(Exception e){throw new ProcessingFailure("INVALID_PROCESSOR_RESULT");}}
-    private byte[] bytes(SubmittedDocument doc){
-        try(var input=storage.load(doc.storedPath())){
-            byte[] value=input.readNBytes(MAX_BYTES+1);
-            if(value.length>MAX_BYTES||value.length<5||!new String(value,0,5,StandardCharsets.US_ASCII).equals("%PDF-"))
-                throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_PDF_REQUIRED);
-            return value;
-        }catch(java.io.IOException e){throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_UNAVAILABLE);}
+    static String sha256(String text){
+        try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));}
+        catch(Exception e){throw new IllegalStateException(e);}
     }
-    private String hash(byte[] bytes){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}catch(Exception e){throw new IllegalStateException(e);}}
+    /**
+     * 입력 조회: 역할마다 가장 최근의 읽을 수 있는 문서 1건(PARSED·글자 있음). 검토 대상이 없어도 돌려준다(목록이 비어 있을 뿐).
+     * 지문은 규칙 버전·참고 자료(역할·file id·글자 SHA-256)·검토 대상으로 만든다.
+     */
+    private Sources loadSources(UUID id){
+        var latest=new EnumMap<SubmissionType,SubmittedDocument>(SubmissionType.class);
+        // 업로드 순서(오래된 것 먼저)로 오므로 같은 역할은 뒤에 온 것이 최신이다
+        for(var document:persistence.findDocumentsBySubmissionId(SubmissionId.of(id))){
+            if(document.status()==SubmissionStatus.PARSED&&document.extractedText()!=null&&!document.extractedText().isBlank())
+                latest.put(document.role(),document);
+        }
+        var references=new ArrayList<Doc>();
+        for(var document:latest.values())references.add(doc(document));
+        var targets=new ArrayList<Doc>();
+        for(var role:List.of(SubmissionType.MANUAL,SubmissionType.PRODUCT_DESCRIPTION))
+            if(latest.containsKey(role))targets.add(doc(latest.get(role)));
+        return new Sources(references,targets,digest(references,targets));
+    }
+    private static Doc doc(SubmittedDocument document){
+        String name=document.originalFilename()==null||document.originalFilename().isBlank()?document.role().name():document.originalFilename();
+        return new Doc(document.role(),document.fileId(),name.length()>255?name.substring(0,255):name,document.extractedText());
+    }
+    static String digest(List<Doc> references,List<Doc> targets){
+        var text=new StringBuilder("rules=").append(BLOCK_RULES_VERSION).append('\n');
+        for(var doc:references)text.append("R|").append(doc.role().name()).append('|').append(doc.fileId()).append('|').append(sha256(doc.text())).append('\n');
+        for(var doc:targets)text.append("T|").append(doc.role().name()).append('|').append(doc.fileId()).append('|').append(sha256(doc.text())).append('\n');
+        return sha256(text.toString());
+    }
+    /** 시작·이어하기용: 검토 대상이 있어야 하고, 참고 자료 글자 합계가 상한 이하여야 한다. 자르지 않는다 */
+    private Sources requireSources(UUID id){
+        var sources=loadSources(id);
+        if(sources.targets().isEmpty())throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_TARGET_REQUIRED);
+        if(sources.chars()>referenceMaxChars)
+            throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_REFERENCE_TOO_LARGE,Map.<String,Object>of("maxChars",referenceMaxChars));
+        return sources;
+    }
+    private static String names(List<Doc> targets){
+        return String.join(" · ",targets.stream().map(Doc::filename).toList());
+    }
+    /**
+     * 검토 대상 글자를 블록으로 나눈다. 같은 글자는 항상 같은 블록을 만든다(규칙: 빈 줄로 문단 구분, 한 문단의 줄을 이어 최대 1000자 블록으로 채움,
+     * 1000자보다 긴 줄은 문장 경계 근처에서 자른다). 표·엑셀처럼 줄이 많은 글자도 같은 규칙이다.
+     */
+    static List<Block> blocks(List<Doc> targets){
+        var out=new ArrayList<Block>();
+        for(var doc:targets){
+            String prefix=doc.role()==SubmissionType.MANUAL?"M-":"P-";
+            int number=0;
+            for(String text:textBlocks(doc.text()))out.add(new Block(doc.role().name(),prefix+(++number),text));
+        }
+        return out;
+    }
+    static List<String> textBlocks(String text){
+        String normal=text.replace("\r\n","\n").replace('\r','\n');
+        var out=new ArrayList<String>();
+        var paragraph=new ArrayList<String>();
+        for(String raw:normal.split("\n",-1)){
+            String line=raw.strip();
+            if(line.isEmpty()){flushParagraph(paragraph,out);paragraph=new ArrayList<>();}
+            else paragraph.add(line);
+        }
+        flushParagraph(paragraph,out);
+        return out;
+    }
+    /** 한 문단의 줄을 이어 붙여 최대 BLOCK_MAX 자 블록으로 채운다(줄 하나가 블록이 되면 긴 매뉴얼이 블록 수 상한을 넘는다). 긴 줄은 문장 경계에서 자른다 */
+    private static void flushParagraph(List<String> lines,List<String> out){
+        var current=new StringBuilder();
+        for(String line:lines){
+            for(String piece:splitLong(line)){
+                if(current.length()>0&&current.length()+1+piece.length()>BLOCK_MAX){out.add(current.toString());current.setLength(0);}
+                if(current.length()>0)current.append(' ');
+                current.append(piece);
+            }
+        }
+        if(current.length()>0)out.add(current.toString());
+    }
+    static List<String> splitLong(String text){
+        var parts=new ArrayList<String>();
+        String rest=text;
+        while(rest.length()>BLOCK_MAX){
+            int cut=BLOCK_MAX;
+            for(int i=BLOCK_MAX;i>BLOCK_MAX/2;i--){
+                char c=rest.charAt(i-1);
+                if(c=='.'||c=='?'||c=='!'||c=='。'||c==' '){cut=i;break;}
+            }
+            parts.add(rest.substring(0,cut).strip());
+            rest=rest.substring(cut).strip();
+        }
+        if(!rest.isEmpty())parts.add(rest);
+        return parts;
+    }
+    private boolean resumable(String status,String error,boolean claudePending){
+        return claudePending&&Set.of("PAUSED","INTERRUPTED","FAILED").contains(status)
+            &&!Set.of("INPUT_CHANGED","CONTEXT_CHANGED","RESULT_TOO_LARGE","TEXT_TOO_LARGE","FINGERPRINT_CHANGED","CLAUDE_BATCH_TIMEOUT").contains(error==null?"":error);
+    }
     private State state(UUID id,long member,UUID job,boolean lock){
         var rows=jdbc.query("SELECT *,"+CLAUDE_PENDING+" FROM manual_review_jobs WHERE job_id=? AND submission_id=? AND member_id=?"+(lock?" FOR UPDATE":""),
             (rs,n)->new State(rs.getObject("manual_file_id",UUID.class),rs.getString("document_hash"),rs.getString("status"),rs.getInt("attempt"),
-                rs.getDate("as_of").toLocalDate(),rs.getString("processor_version"),rs.getInt("total_pages"),rs.getInt("completed_pages"),rs.getString("error_code"),
-                rs.getBoolean("claude_pending")),job,id,member);
+                rs.getDate("as_of").toLocalDate(),rs.getString("error_code"),rs.getBoolean("claude_pending")),job,id,member);
         if(rows.isEmpty())throw new CommonException(CommonErrorCode.RESOURCE_NOT_FOUND);
         return rows.getFirst();
-    }
-    private boolean resumable(String status,String processor,int total,int complete,String error,boolean claudePending){
-        boolean pages=(Set.of("PAUSED","INTERRUPTED","FAILED").contains(status)||("PARTIAL".equals(status)&&processor!=null))&&(total==0||complete<total);
-        boolean claude=claudePending&&Set.of("PAUSED","INTERRUPTED","FAILED").contains(status);
-        return (pages||claude)&&!Set.of("INPUT_CHANGED","CONTEXT_CHANGED","RESULT_TOO_LARGE","TEXT_TOO_LARGE","FINGERPRINT_CHANGED","CLAUDE_BATCH_TIMEOUT").contains(error==null?"":error);
     }
     private ObjectNode row(java.sql.ResultSet rs)throws java.sql.SQLException{
         String status=rs.getString("status");
@@ -143,7 +231,7 @@ public class ManualReviewService {
             .put("asOf",rs.getString("as_of")).put("errorCode",rs.getString("error_code"));
         value.putObject("progress").put("totalPages",rs.getInt("total_pages")).put("currentPage",rs.getInt("current_page"))
             .put("completedPages",rs.getInt("completed_pages")).put("stage",rs.getString("stage")).put("elapsedMs",elapsed);
-        value.put("resumable",resumable(status,rs.getString("processor_version"),rs.getInt("total_pages"),rs.getInt("completed_pages"),rs.getString("error_code"),rs.getBoolean("claude_pending")));
+        value.put("resumable",resumable(status,rs.getString("error_code"),rs.getBoolean("claude_pending")));
         return value;
     }
     /**
@@ -178,7 +266,10 @@ public class ManualReviewService {
         owner(id,member);
         var history=jdbc.query("SELECT "+META+","+CLAUDE_PENDING+" FROM manual_review_jobs WHERE submission_id=? AND member_id=? ORDER BY CASE WHEN status IN ('RUNNING','PAUSING') THEN 0 ELSE 1 END,updated_at DESC,created_at DESC LIMIT 20",(rs,n)->row(rs),id,member);
         var view=mapper.createObjectNode();view.set("history",mapper.valueToTree(history));view.putNull("job");
-        var doc=manual(id);if(doc!=null)view.put("currentManualFileId",doc.fileId().toString());
+        var current=loadSources(id);
+        if(!current.targets().isEmpty())view.put("currentManualFileId",current.targets().getFirst().fileId().toString());
+        view.set("currentTargets",documentList(current.targets(),false));
+        view.set("currentReferences",documentList(current.references(),true));
         // 이 문서 세트 밖의 작업이 검토 서비스를 쓰고 있으면 시작 전에 미리 알린다(시작 버튼을 눌러야 알게 되지 않도록)
         var other=blocker(member);
         if(other!=null&&!id.toString().equals(other.get("activeSubmissionId")))view.set("activeElsewhere",mapper.valueToTree(other));
@@ -187,13 +278,11 @@ public class ManualReviewService {
         if(job!=null){
             var details=jdbc.query("SELECT *,"+CLAUDE_PENDING+" FROM manual_review_jobs WHERE job_id=? AND submission_id=? AND member_id=?",(rs,n)->{
                 var value=row(rs);if(rs.getString("output")!=null)value.set("output",parse(rs.getString("output")));
-                boolean stale=doc==null||!doc.fileId().toString().equals(value.path("manualFileId").asText());
+                // 입력 지문이 작업 때와 다르면 오래됨: 글자(검토 대상·참고 자료)가 바뀌었다는 뜻이다
+                boolean stale=!current.digest().equals(rs.getString("document_hash"));
                 value.put("stale",stale);if(stale)value.put("resumable",false);return value;
             },job,id,member);
             if(details.isEmpty())throw new CommonException(CommonErrorCode.RESOURCE_NOT_FOUND);
-            var checkpoints=jdbc.query("SELECT page_no,complete,updated_at FROM manual_review_pages WHERE job_id=? ORDER BY page_no",(rs,n)->mapper.createObjectNode()
-                .put("page",rs.getInt(1)).put("complete",rs.getBoolean(2)).put("updatedAt",rs.getTimestamp(3).toInstant().toString()),job);
-            details.getFirst().set("checkpoints",mapper.valueToTree(checkpoints));
             var decisions=mapper.createObjectNode();
             jdbc.query("SELECT candidate_id,decision,note,decided_at,targets::text,quality_characteristic,severity FROM manual_review_decisions WHERE job_id=? ORDER BY candidate_id",rs->{
                 var decision=decisions.putObject(rs.getString(1)).put("decision",rs.getString(2)).put("note",rs.getString(3)).put("decidedAt",rs.getTimestamp(4).toInstant().toString());
@@ -204,6 +293,14 @@ public class ManualReviewService {
             view.set("job",details.getFirst());
         }
         return view;
+    }
+    private ArrayNode documentList(List<Doc> documents,boolean withChars){
+        var array=mapper.createArrayNode();
+        for(var doc:documents){
+            var item=array.addObject().put("role",doc.role().name()).put("fileId",doc.fileId().toString()).put("filename",doc.filename());
+            if(withChars)item.put("chars",doc.text().length());
+        }
+        return array;
     }
     private boolean hasCandidate(UUID job,String candidate){
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM manual_review_jobs j,jsonb_array_elements(COALESCE(j.output->'candidates','[]'::jsonb)) c WHERE j.job_id=? AND c->>'id'=?)",Boolean.class,job,candidate));
@@ -239,49 +336,43 @@ public class ManualReviewService {
         jdbc.update("DELETE FROM manual_review_decisions WHERE job_id=? AND candidate_id=?",job,candidate);
         return get(id,member,job);
     }
-    /** 예전 방식의 시작(검토 항목 설정 없음): 페이지 검토만 한다 */
-    public synchronized ObjectNode start(UUID id,long member){return begin(id,member,false,null,null,null);}
-    /** 통합 검토 시작. checks 가 없으면 기본 항목을 쓴다. 시험 세트 요약이 최신이어야 시작할 수 있다 */
+    /** 통합 검토 시작. checks 가 없으면 기본 항목을 쓴다. 검토 대상(매뉴얼 또는 제품설명서)이 하나라도 있어야 한다 */
     public synchronized ObjectNode start(UUID id,long member,List<String> checks,UUID menuJobId,UUID executionRunId){
-        return begin(id,member,true,checks,menuJobId,executionRunId);
+        return begin(id,member,checks,menuJobId,executionRunId);
     }
-    private ObjectNode begin(UUID id,long member,boolean review,List<String> checks,UUID menuJobId,UUID executionRunId){
+    private ObjectNode begin(UUID id,long member,List<String> checks,UUID menuJobId,UUID executionRunId){
         owner(id,member);configured();reclaimStalePausing();
         Input in=tx.execute(status->{
             submissions.findByIdForUpdate(SubmissionId.of(id)).orElseThrow(()->new CommonException(CommonErrorCode.RESOURCE_NOT_FOUND));
-            var doc=manual(id);validateManual(doc);byte[] pdf=bytes(doc);
+            var sources=requireSources(id);
             requireAvailable();
             // 실행 중인 작업이 있으면 근거 조건보다 먼저 알려 준다(멈출 대상을 안내하는 기존 응답 유지)
-            if(review&&Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM manual_review_jobs WHERE status IN ('RUNNING','PAUSING'))",Boolean.class)))throw busy(member);
-            ObjectNode options=review?options(id,member,checks,menuJobId,executionRunId):null;
+            if(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM manual_review_jobs WHERE status IN ('RUNNING','PAUSING'))",Boolean.class)))throw busy(member);
+            ObjectNode options=options(id,member,checks,menuJobId,executionRunId,sources);
             var job=UUID.randomUUID();var asOf=LocalDate.now(ZoneId.of("Asia/Seoul"));
             int inserted=jdbc.update("""
                 INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,attempt_started_at,stage,options)
-                VALUES(?,?,?,?,?,?,'RUNNING',?,now(),'COUNTING',?::jsonb) ON CONFLICT DO NOTHING
-                """,job,id,member,doc.fileId(),doc.originalFilename(),hash(pdf),asOf,options==null?null:options.toString());
+                VALUES(?,?,?,?,?,?,'RUNNING',?,now(),'PREPARING',?::jsonb) ON CONFLICT DO NOTHING
+                """,job,id,member,sources.targets().getFirst().fileId(),names(sources.targets()),sources.digest(),asOf,options.toString());
             if(inserted==0)throw busy(member);
-            return new Input(job,pdf,asOf,1);
+            return new Input(job,asOf,1,sources);
         });
         worker.submit(()->analyze(in));return get(id,member,in.job());
     }
     /**
-     * 검토 항목·근거 대상을 확정한다. 조건이 부족하면 409 로 막고, 통과한 선택(요약·수집·메뉴 revision·실행)을 options 에 남긴다.
-     * 요약이 필요한데 최신 요약이 없으면 여기서 만들기만 시작하고, 완료되지 않았으면 summaryPending 만 남긴다(작업 진행 중에 기다린다).
+     * 검토 항목·근거 대상을 확정한다. 조건이 부족하면 409 로 막고, 통과한 선택(수집·메뉴 revision·실행)과 입력 목록을 options 에 남긴다.
      */
-    private ObjectNode options(UUID id,long member,List<String> requested,UUID menuJobId,UUID executionRunId){
+    private ObjectNode options(UUID id,long member,List<String> requested,UUID menuJobId,UUID executionRunId,Sources sources){
         var checks=new LinkedHashSet<>(requested==null?DEFAULT_CHECKS:requested);
         if(checks.isEmpty()||!CHECKS.containsAll(checks))throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_CHECKS_INVALID);
         var options=mapper.createObjectNode();
         var list=options.putArray("checks");checks.forEach(list::add);
-        if(needsSummary(checks)){
-            var fresh=summaries.fresh(id);
-            if(fresh.isPresent())options.put("summaryId",fresh.get().summaryId().toString());
-            else{
-                var started=summaries.start(id,member).body();
-                if("COMPLETED".equals(started.path("status").asText()))options.put("summaryId",started.path("summaryId").asText());
-                else options.put("summaryPending",true);
-            }
-        }
+        // 입력 목록(글자는 저장하지 않는다). chars 는 참고 자료 글자 수
+        var targets=options.putArray("targets");
+        for(var doc:sources.targets())targets.addObject().put("role",doc.role().name()).put("fileId",doc.fileId().toString()).put("filename",doc.filename());
+        var references=options.putArray("references");
+        for(var doc:sources.references())references.addObject().put("role",doc.role().name()).put("fileId",doc.fileId().toString())
+            .put("filename",doc.filename()).put("chars",doc.text().length());
         if(checks.contains("DOC_MENU")){
             // 화면 근거는 02 수집이 기본이다. 문서 지문은 보지 않는다(화면은 프로그램 쪽 사실)
             UUID crawl=latestCrawl(id,member);
@@ -304,9 +395,6 @@ public class ManualReviewService {
             options.put("executionRunId",run.path("runId").asText());
         }
         return options;
-    }
-    private static boolean needsSummary(Collection<String> checks){
-        return checks.stream().anyMatch(SUMMARY_CHECKS::contains);
     }
     /** 02 화면 수집 중 가장 최근 것: 이 제출·이 사용자의 완료된 CRAWL 작업이고 수집 페이지가 1건 이상인 것 */
     private UUID latestCrawl(UUID id,long member){
@@ -349,19 +437,18 @@ public class ManualReviewService {
         Input in;
         try{in=tx.execute(status->{
             var saved=state(id,member,job,true);
-            if(!resumable(saved.status(),saved.processor(),saved.total(),saved.completed(),saved.error(),saved.claudePending()))
+            if(!resumable(saved.status(),saved.error(),saved.claudePending()))
                 throw new CommonException(CommonErrorCode.STATE_CONFLICT);
-            var doc=manual(id);validateManual(doc);
-            if(!doc.fileId().equals(saved.file()))throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_INPUT_CHANGED);
-            byte[] pdf=bytes(doc);
-            if(!hash(pdf).equals(saved.hash()))throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_INPUT_CHANGED);
+            var sources=requireSources(id);
+            // 입력 지문이 다르면(검토 대상·참고 자료 글자가 바뀜) 이어하지 않는다
+            if(!sources.digest().equals(saved.hash()))throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_INPUT_CHANGED);
             requireAvailable();
             int updated=jdbc.update("""
-                UPDATE manual_review_jobs SET status='RUNNING',attempt=attempt+1,stage='COUNTING',attempt_started_at=now(),finished_at=NULL,error_code=NULL,updated_at=now()
+                UPDATE manual_review_jobs SET status='RUNNING',attempt=attempt+1,stage='PREPARING',attempt_started_at=now(),finished_at=NULL,error_code=NULL,updated_at=now()
                 WHERE job_id=? AND NOT EXISTS(SELECT 1 FROM manual_review_jobs WHERE status IN ('RUNNING','PAUSING') AND job_id<>?)
                 """,job,job);
             if(updated!=1)throw busy(member);
-            return new Input(job,pdf,saved.asOf(),saved.attempt()+1);
+            return new Input(job,saved.asOf(),saved.attempt()+1,sources);
         });}catch(DataIntegrityViolationException e){throw busy(member);}
         worker.submit(()->analyze(in));return get(id,member,job);
     }
@@ -370,16 +457,19 @@ public class ManualReviewService {
         var saved=tx.execute(status->{
             var current=state(id,member,job,true);
             if(!Set.of("RUNNING","PAUSING","PAUSED","INTERRUPTED").contains(current.status()))throw new CommonException(CommonErrorCode.STATE_CONFLICT);
-            if(Set.of("RUNNING","PAUSING").contains(current.status()))pausing(new Input(job,null,current.asOf(),current.attempt()),null);
+            if(Set.of("RUNNING","PAUSING").contains(current.status()))pausing(new Input(job,current.asOf(),current.attempt(),null),null);
             return current;
         });
         if(Set.of("RUNNING","PAUSING").contains(saved.status())){
-            var in=new Input(job,null,saved.asOf(),saved.attempt());
+            var in=new Input(job,saved.asOf(),saved.attempt(),null);
             if(stopRemote(in))terminal(in,"PAUSED",null);else pausing(in,"STOP_NOT_CONFIRMED");
         }
         return get(id,member,job);
     }
     private boolean active(Input in){return jdbc.queryForObject("SELECT count(*) FROM manual_review_jobs WHERE job_id=? AND attempt=? AND status='RUNNING'",Integer.class,in.job(),in.attempt())==1;}
+    private void stage(Input in,String stage){
+        jdbc.update("UPDATE manual_review_jobs SET stage=?,updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",stage,in.job(),in.attempt());
+    }
     private String path(Input in){return "/tasks/"+in.job()+"/"+in.attempt();}
     private HttpRequest request(String method,String path,JsonNode body,long seconds){
         return HttpRequest.newBuilder(URI.create(endpoint+path)).header("X-Internal-Token",token).header("Content-Type","application/json")
@@ -420,7 +510,7 @@ public class ManualReviewService {
     @Scheduled(initialDelayString="${manual-review.reclaim-delay-ms:60000}",fixedDelayString="${manual-review.reclaim-delay-ms:60000}")
     public void reclaimStalePausing(){
         var pausing=jdbc.query("SELECT job_id,attempt,as_of,updated_at<now()-make_interval(secs=>?) FROM manual_review_jobs WHERE status='PAUSING'",
-            (rs,n)->Map.entry(new Input(rs.getObject(1,UUID.class),null,rs.getDate(3).toLocalDate(),rs.getInt(2)),rs.getBoolean(4)),STOP_GIVE_UP.toSeconds());
+            (rs,n)->Map.entry(new Input(rs.getObject(1,UUID.class),rs.getDate(3).toLocalDate(),rs.getInt(2),null),rs.getBoolean(4)),STOP_GIVE_UP.toSeconds());
         for(var entry:pausing){
             var in=entry.getKey();
             switch(stop(in)){
@@ -442,102 +532,13 @@ public class ManualReviewService {
             ELSE GREATEST(0,EXTRACT(EPOCH FROM(now()-attempt_started_at))*1000)::bigint END,attempt_started_at=NULL,finished_at=now(),updated_at=now()
             WHERE job_id=? AND attempt=? AND status IN ("""+expected+")",status,status,error,in.job(),in.attempt());
     }
-    /** cached 가 있으면 OCR 없이 저장된 추출 결과로 검토한다(/pages/{page}/review), 없으면 기존처럼 OCR 부터 한다(/pages/{page}) */
-    private JsonNode page(Input in,int page,long deadline,JsonNode cached,boolean review)throws Exception{
-        var body=mapper.createObjectNode().put("asOf",in.asOf().toString());
-        // 통합 검토에서는 오탈자를 Claude 가 맡으므로 검토 서비스의 Qwen 오탈자 검사를 끈다(지원 종료 검사만 남는다)
-        if(review)body.put("typo",false);
-        String route="/pages/"+page;
-        if(cached!=null){body.set("extraction",cached);route+="/review";}
-        long remaining=Math.max(1,TimeUnit.NANOSECONDS.toSeconds(deadline-System.nanoTime()));
-        var future=http.sendAsync(request("POST",path(in)+route,body,remaining),HttpResponse.BodyHandlers.ofString());
-        try{
-            while(active(in)){
-                if(System.nanoTime()>deadline)throw new ProcessingFailure("TIME_LIMIT");
-                try{
-                    var response=future.get(1,TimeUnit.SECONDS);
-                    if(response.statusCode()!=200)throw new ProcessingFailure(response.statusCode()==409?"OCR_BUSY":"PAGE_ANALYSIS_FAILED");
-                    if(response.body().getBytes(StandardCharsets.UTF_8).length>10*1024*1024)throw new ProcessingFailure("RESULT_TOO_LARGE");
-                    return parse(response.body());
-                }catch(TimeoutException wait){
-                    try{
-                        var progress=remote("GET",path(in)+"/progress",null,2);String stage=progress.path("stage").asText();
-                        if(progress.path("currentPage").asInt()==page&&Set.of("EXTRACTING","REVIEWING","PAGE_DONE").contains(stage))
-                            jdbc.update("UPDATE manual_review_jobs SET stage=?,updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",stage,in.job(),in.attempt());
-                    }catch(Exception ignored){}
-                }
-            }
-            return null;
-        }finally{if(!future.isDone())future.cancel(true);}
-    }
-    private ObjectNode aggregate(UUID job,int total,LocalDate asOf){
-        var results=jdbc.query("SELECT output::text FROM manual_review_pages WHERE job_id=? ORDER BY page_no",(rs,n)->parse(rs.getString(1)),job);
-        var out=mapper.createObjectNode().put("pageCount",total).put("asOf",asOf.toString()).put("status","COMPLETED").put("ocrModel","PaddleOCR-VL-1.6");
-        String[] counters={"reviewedChunks","failedChunks","retriedChunks","blockCount","nativePageCount","ocrPageCount","extractedCharacterCount"};
-        for(String counter:counters)out.put(counter,0);
-        var candidates=new LinkedHashMap<String,JsonNode>();var warnings=new LinkedHashSet<String>();var failures=out.putObject("failureCodes");
-        for(var result:results){
-            if("PARTIAL".equals(result.path("status").asText()))out.put("status","PARTIAL");
-            for(String counter:counters)out.put(counter,out.path(counter).asInt()+result.path(counter).asInt());
-            for(var candidate:result.path("candidates"))candidates.put(candidate.path("id").asText(),candidate);
-            for(var warning:result.path("warnings"))warnings.add(warning.asText());
-            result.path("failureCodes").fields().forEachRemaining(entry->failures.put(entry.getKey(),failures.path(entry.getKey()).asInt()+entry.getValue().asInt()));
-            out.set("catalogProducts",result.path("catalogProducts"));out.put("catalogVersion",result.path("catalogVersion").asText());
-        }
-        out.set("candidates",mapper.valueToTree(candidates.values()));out.set("warnings",mapper.valueToTree(warnings));
-        if(out.path("extractedCharacterCount").asInt()>2_000_000)throw new ProcessingFailure("TEXT_TOO_LARGE");
-        if(out.toString().getBytes(StandardCharsets.UTF_8).length>10*1024*1024)throw new ProcessingFailure("RESULT_TOO_LARGE");
-        return out;
-    }
-    /** 원본 SHA-256·추출기 버전·페이지로 찾는 추출 결과. 조회 실패는 캐시 없음으로 보고 OCR 경로를 쓴다 */
-    private JsonNode cachedPage(String sha,String extractor,int page){
-        try{
-            var rows=jdbc.query("SELECT extraction::text FROM document_page_extractions WHERE sha256=? AND extractor_version=? AND page_no=?",(rs,n)->parse(rs.getString(1)),sha,extractor,page);
-            return rows.isEmpty()?null:rows.getFirst();
-        }catch(RuntimeException e){
-            logger.warn("Manual review page cache lookup skipped: page={} reason={}",page,e.getClass().getSimpleName());
-            return null;
-        }
-    }
-    /** 다른 단계(요약·통합 검토)가 같은 원본의 추출 결과를 읽을 때 쓴다. 이번 단계의 06 검토는 페이지별 cachedPage 를 쓴다 */
-    public List<JsonNode> cachedPages(String sha256,String extractorVersion){
-        return jdbc.query("SELECT extraction::text FROM document_page_extractions WHERE sha256=? AND extractor_version=? ORDER BY page_no",(rs,n)->parse(rs.getString(1)),sha256,extractorVersion);
-    }
-    /** 캐시 저장 실패는 페이지 실패가 아니다. 문서 내용 없이 경고만 남긴다 */
-    private void cachePage(String sha,String extractor,int page,int total,JsonNode extraction){
-        try{
-            jdbc.update("INSERT INTO document_page_extractions(sha256,extractor_version,page_no,page_count,extraction) VALUES(?,?,?,?,?::jsonb) ON CONFLICT DO NOTHING",sha,extractor,page,total,extraction.toString());
-        }catch(RuntimeException e){
-            logger.warn("Manual review page cache write skipped: page={} reason={}",page,e.getClass().getSimpleName());
-        }
-    }
-    private void checkpoint(Input in,int page,int total,JsonNode result){
-        if(result.path("page").asInt()!=page||result.path("pageCount").asInt()!=total||!result.path("candidates").isArray()
-                ||!Set.of("COMPLETED","PARTIAL").contains(result.path("status").asText()))throw new ProcessingFailure("INVALID_PROCESSOR_RESULT");
-        for(var candidate:result.path("candidates"))if(candidate.path("page").asInt()!=page||!"NEEDS_REVIEW".equals(candidate.path("status").asText()))throw new ProcessingFailure("INVALID_PROCESSOR_RESULT");
-        tx.executeWithoutResult(status->{
-            jdbc.queryForObject("SELECT attempt FROM manual_review_jobs WHERE job_id=? FOR UPDATE",Integer.class,in.job());
-            if(!active(in))return;
-            boolean complete=result.path("failedChunks").asInt()==0&&result.path("emptyPages").isEmpty();
-            // extraction 은 캐시에만 둔다. 페이지 결과에는 넣지 않아 중복 저장을 막는다
-            JsonNode stored=result.deepCopy();
-            if(stored instanceof ObjectNode object)object.remove("extraction");
-            jdbc.update("""
-                INSERT INTO manual_review_pages(job_id,page_no,complete,output) VALUES(?,?,?,?::jsonb)
-                ON CONFLICT(job_id,page_no) DO UPDATE SET complete=EXCLUDED.complete,output=EXCLUDED.output,updated_at=now()
-                """,in.job(),page,complete,stored.toString());
-            var out=aggregate(in.job(),total,in.asOf());
-            int count=jdbc.queryForObject("SELECT count(*) FROM manual_review_pages WHERE job_id=? AND complete",Integer.class,in.job());
-            jdbc.update("UPDATE manual_review_jobs SET completed_pages=?,output=?::jsonb,updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",count,out.toString(),in.job(),in.attempt());
-        });
-    }
     /** options 가 있는 통합 검토 작업의 설정·배치 상태. 예전 작업이면 null */
     private Review review(UUID job){
         var rows=jdbc.query("SELECT submission_id,member_id,options::text,claude_batch_id,claude_fingerprint FROM manual_review_jobs WHERE job_id=?",
             (rs,n)->new Review(rs.getObject(1,UUID.class),rs.getLong(2),rs.getString(3)==null?null:(ObjectNode)parse(rs.getString(3)),rs.getString(4),rs.getString(5)),job);
         return rows.isEmpty()||rows.getFirst().options()==null?null:rows.getFirst();
     }
-    /** Claude 배치 관련 호출. 실패는 검토 서비스 detail 의 코드만 남긴다(본문·응답은 저장하지 않는다) */
+    /** 검토 서비스 호출(배치·지원 종료 검사). 실패는 검토 서비스 detail 의 코드만 남긴다(본문·응답은 저장하지 않는다) */
     private JsonNode defect(String method,String route,JsonNode body,long seconds)throws Exception{
         var response=http.send(request(method,route,body,seconds),HttpResponse.BodyHandlers.ofString());
         if(response.statusCode()!=200){
@@ -548,20 +549,20 @@ public class ManualReviewService {
         if(response.body().getBytes(StandardCharsets.UTF_8).length>10*1024*1024)throw new ProcessingFailure("RESULT_TOO_LARGE");
         return parse(response.body());
     }
-    /** 후보 id: "c-" + SHA-256(기준|첫 문서 근거 page:blockId|정규화 인용|제목) 앞 20자 */
+    /** 후보 id: "c-" + SHA-256(기준|근거 위치|정규화 인용|제목) 앞 20자 */
     static String candidateId(String criterion,String reference,String quote,String title){
         String normal=quote==null?"":quote.replaceAll("\\s+"," ").strip();
-        return "c-"+TestSetSummaryService.sha256(criterion+"|"+reference+"|"+normal+"|"+title).substring(0,20);
+        return "c-"+sha256(criterion+"|"+reference+"|"+normal+"|"+title).substring(0,20);
     }
     /**
      * 같은 후보 판단 키: SHA-256(기준 + "|" + 정규화 대표 문구) 앞 24자. 대표 문구는 첫 문서 근거 인용, 문서 근거가 없으면 제목.
-     * 페이지 번호는 넣지 않는다(매뉴얼이 고쳐지면 페이지가 밀린다). 정규화: NFC, 공백 연속은 한 칸, 앞뒤 공백 제거
+     * 블록 번호는 넣지 않는다(매뉴얼이 고쳐지면 번호가 밀린다). 정규화: NFC, 공백 연속은 한 칸, 앞뒤 공백 제거
      */
     static String matchKey(JsonNode c){
         JsonNode first=c.path("evidence").path("document").path(0);
         String text=first.isObject()?first.path("quote").asText(""):c.path("title").asText("");
         String normal=Normalizer.normalize(text,Normalizer.Form.NFC).replaceAll("\\s+"," ").strip();
-        return TestSetSummaryService.sha256(c.path("criterionId").asText("")+"|"+normal).substring(0,24);
+        return sha256(c.path("criterionId").asText("")+"|"+normal).substring(0,24);
     }
     /** 같은 제출의 다른 작업에서 이미 판정한 후보. 같은 matchKey 가 여럿이면 가장 최근 판정 하나만 남기고, 최근 순으로 돌려준다 */
     private record PriorDecision(String key,String criterionId,String title,String quote,String decision,String jobId,Instant decidedAt,String quality,String severity){
@@ -603,7 +604,7 @@ public class ManualReviewService {
         }
         return array;
     }
-    /** 화면 기존 항목(page/quote/reason)을 채우고 id 를 확정한다. 첫 문서 근거(없으면 문서 간 근거)에서 page·quote 를 가져온다 */
+    /** 화면 기존 항목(page/quote/reason)을 채우고 id 를 확정한다. 첫 문서 근거에서 quote 를 가져온다(예전 page 근거는 page 도 가져온다) */
     private static void finish(ObjectNode c){
         JsonNode first=c.path("evidence").path("document").path(0);
         if(first.isMissingNode())first=c.path("evidence").path("documents").path(0);
@@ -611,23 +612,34 @@ public class ManualReviewService {
         if(first.isObject()){
             if(first.has("page"))c.put("page",first.path("page").asInt());else c.putNull("page");
             c.put("quote",first.path("quote").asText(""));
-            if(first.has("page"))reference=first.path("page").asInt()+":"+first.path("blockId").asText("");
+            reference=(first.has("page")?first.path("page").asInt()+":":first.path("role").asText("")+":")+first.path("blockId").asText("");
         }else{c.putNull("page");c.putNull("quote");}
         if(!c.hasNonNull("description"))c.put("description",c.path("reason").asText(c.path("title").asText("")));
         c.put("reason",c.path("description").asText(""));
         if(!c.hasNonNull("id"))c.put("id",candidateId(c.path("criterionId").asText(""),reference,c.path("quote").asText(""),c.path("title").asText("")));
     }
-    /** 코드 후보: 원래 필드는 두고 출처·기준·대상·문서 근거만 더한다 */
-    private static ObjectNode eolCandidate(JsonNode raw,String filename){
+    private static String label(String role){
+        return switch(role){
+            case "MANUAL" -> "사용자취급설명서";
+            case "PRODUCT_DESCRIPTION" -> "제품설명서";
+            default -> role;
+        };
+    }
+    /** 지원 종료(EOL) 후보: 원래 필드는 두고 출처·기준·대상·문서 근거(역할·블록·인용)를 더한다 */
+    private static ObjectNode eolCandidate(JsonNode raw){
         var c=(ObjectNode)raw.deepCopy();
+        String role=eolRole(raw);String blockId=eolBlock(raw);
         c.put("source","CODE").put("criterionId","D-DOC-19");
-        c.putArray("targets").add("["+filename+" p."+c.path("page").asInt()+"]");
-        var block=c.putObject("evidence").putArray("document").addObject().put("page",c.path("page").asInt()).put("blockId",c.path("blockId").asText(""));
-        if(c.hasNonNull("bbox"))block.set("bbox",c.get("bbox"));
-        block.put("quote",c.path("quote").asText(""));
+        c.putArray("targets").add("["+label(role)+" "+blockId+"]");
+        var evidence=c.putObject("evidence");
+        evidence.putArray("document").addObject().put("role",role).put("blockId",blockId).put("quote",c.path("quote").asText(""));
+        evidence.putArray("screens");evidence.putArray("execution");
         finish(c);
         return c;
     }
+    /** 검토 서비스의 EOL 후보 위치는 location{role,blockId} 이다(예전 응답 호환을 위해 최상위 값도 받는다) */
+    private static String eolRole(JsonNode raw){return raw.path("location").path("role").asText(raw.path("role").asText(""));}
+    private static String eolBlock(JsonNode raw){return raw.path("location").path("blockId").asText(raw.path("blockId").asText(""));}
     private static ObjectNode claudeCandidate(JsonNode raw){
         var c=(ObjectNode)raw.deepCopy();
         c.put("type","CLAUDE").put("source","CLAUDE").put("status","NEEDS_REVIEW");
@@ -635,51 +647,9 @@ public class ManualReviewService {
         finish(c);
         return c;
     }
-    /** 시험 세트 요약의 문서 간 차이(D-CON-05)와 업체 요청(REQUEST) 후보. 요청은 근거 없이 둔다 */
-    private List<ObjectNode> summaryCandidates(UUID summaryId){
-        var summary=parse(jdbc.queryForObject("SELECT output::text FROM test_set_summaries WHERE summary_id=?",String.class,summaryId));
-        var out=new ArrayList<ObjectNode>();
-        for(var diff:summary.path("crossDocumentDifferences")){
-            var c=mapper.createObjectNode().put("type","SUMMARY").put("source","SUMMARY").put("criterionId","D-CON-05").put("status","NEEDS_REVIEW")
-                .put("title",diff.path("topic").asText("")).put("description",diff.path("note").asText(""));
-            c.putArray("targets");
-            var evidence=c.putObject("evidence");evidence.putArray("document");evidence.putArray("screens");evidence.putArray("execution");
-            var documents=evidence.putArray("documents");
-            for(var statement:diff.path("statements"))documents.addObject().put("role",statement.path("role").asText("")).put("quote",statement.path("quote").asText(""));
-            c.putNull("typo");c.putNull("coverage");c.putNull("uncertainty");
-            finish(c);out.add(c);
-        }
-        for(var request:summary.path("requests")){
-            var c=mapper.createObjectNode().put("type","SUMMARY").put("source","SUMMARY").put("criterionId","REQUEST").put("status","NEEDS_REVIEW")
-                .put("title",request.path("item").asText("")).put("description",request.path("reason").asText(""));
-            c.putArray("targets");
-            var evidence=c.putObject("evidence");evidence.putArray("document");evidence.putArray("screens");evidence.putArray("execution");evidence.putArray("documents");
-            c.putNull("typo");c.putNull("coverage");c.putNull("uncertainty");
-            finish(c);out.add(c);
-        }
-        return out;
-    }
-    /** 페이지 자료. 캐시에 글자가 없는 페이지는 빼고 경고만 남긴다. blocks 는 추출 결과 그대로 보낸다(blockId 포함) */
-    private ArrayNode pageBlocks(String sha,String extractor,int total,ObjectNode output){
-        var cached=new HashMap<Integer,JsonNode>();
-        jdbc.query("SELECT page_no,extraction::text FROM document_page_extractions WHERE sha256=? AND extractor_version=?",rs->{cached.put(rs.getInt(1),parse(rs.getString(2)));},sha,extractor);
-        var pages=mapper.createArrayNode();var warnings=output.withArray("warnings");
-        for(int page=1;page<=total;page++){
-            var extraction=cached.get(page);
-            if(extraction==null){warnings.add("PAGE_TEXT_UNAVAILABLE:p"+page);continue;}
-            var blocks=extraction.path("blocks");
-            pages.addObject().put("page",page).set("blocks",blocks.isArray()?blocks:mapper.createArrayNode());
-        }
-        return pages;
-    }
-    /** 검토 서비스 호출 본문 중 근거 자료(시험 세트 요약·화면·실행). 원본이 바뀌었으면 CONTEXT_CHANGED */
+    /** Claude 맥락: 화면(DOC_MENU)·실행(DOC_EXECUTION)·이전 판정. 원본이 바뀌었으면 CONTEXT_CHANGED */
     private ObjectNode context(Review review,List<String> checks,ArrayNode previous){
-        var options=review.options();
-        var summary=jdbc.query("SELECT output::text FROM test_set_summaries WHERE summary_id=? AND status='COMPLETED'",(rs,n)->parse(rs.getString(1)),
-            UUID.fromString(options.path("summaryId").asText()));
-        if(summary.isEmpty())throw new ProcessingFailure("CONTEXT_CHANGED");
         var context=mapper.createObjectNode();
-        context.putObject("summary").put("summaryId",options.path("summaryId").asText()).set("output",summary.getFirst());
         context.set("screens",checks.contains("DOC_MENU")?screens(review):mapper.nullNode());
         context.set("execution",checks.contains("DOC_EXECUTION")?execution(review):mapper.nullNode());
         context.set("previousDecisions",previous);
@@ -741,16 +711,31 @@ public class ManualReviewService {
         String text=value.isTextual()?value.asText():"";
         return text.length()>500?text.substring(0,500):text;
     }
-    private ObjectNode claudeBody(Input in,Review review,List<String> checks,ArrayNode pages,ArrayNode previous){
+    /** 지원 종료(EOL) 검사 본문: 검토 대상 블록만 보낸다(위치는 role·blockId) */
+    private ObjectNode eolBody(LocalDate asOf,List<Block> blocks){
+        var body=mapper.createObjectNode().put("asOf",asOf.toString());
+        var array=body.putArray("blocks");
+        for(var block:blocks)array.addObject().put("role",block.role()).put("blockId",block.blockId()).put("text",block.text());
+        return body;
+    }
+    /** Claude 배치 본문: {jobId, attempt, checks, references, targets, context} */
+    private ObjectNode claudeBody(Input in,Review review,List<String> checks,List<Block> blocks,ArrayNode previous){
         var body=mapper.createObjectNode().put("jobId",in.job().toString()).put("attempt",in.attempt());
         body.set("checks",mapper.valueToTree(checks));
-        body.set("pages",pages);
+        var references=body.putArray("references");
+        for(var doc:in.sources().references())references.addObject().put("role",doc.role().name()).put("filename",doc.filename()).put("text",doc.text());
+        var targets=body.putArray("targets");
+        for(var doc:in.sources().targets()){
+            var item=targets.addObject().put("role",doc.role().name()).put("filename",doc.filename());
+            var list=item.putArray("blocks");
+            for(var block:blocks)if(block.role().equals(doc.role().name()))list.addObject().put("blockId",block.blockId()).put("text",block.text());
+        }
         body.set("context",context(review,checks,previous));
         return body;
     }
     /** 대기 상태를 기록하고 배치가 끝날 때까지 30초 간격으로 조회한다. 일시정지·attempt 교체는 false */
     private boolean awaitEnded(Input in,String batch,Instant submittedAt)throws Exception{
-        jdbc.update("UPDATE manual_review_jobs SET stage='CLAUDE_WAITING',updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",in.job(),in.attempt());
+        stage(in,"CLAUDE_WAITING");
         Instant next=Instant.now();
         while(true){
             if(!active(in))return false;
@@ -766,25 +751,23 @@ public class ManualReviewService {
      * Claude 단계. 배치를 한 번만 제출하고(batchId 저장), 끝나면 결과를 검증된 후보로 합친다.
      * 입력은 제출 때와 같아야 한다(내용 지문 비교). 반환 null 은 일시정지·attempt 교체로 이 실행이 끝났다는 뜻이다.
      */
-    private ClaudeEnd claude(Input in,Review review,String sha,String extractor,int total,ObjectNode output)throws Exception{
+    private ClaudeEnd claude(Input in,Review review,List<Block> blocks,List<ObjectNode> eol,ObjectNode output)throws Exception{
         var checks=new ArrayList<String>();review.options().path("checks").forEach(c->checks.add(c.asText()));
-        var pages=pageBlocks(sha,extractor,total,output);
         boolean claudeNeeded=checks.stream().anyMatch(CLAUDE_CHECKS::contains);
-        if(claudeNeeded&&pages.isEmpty())output.withArray("warnings").add("CLAUDE_NO_PAGE_TEXT");
         String batch=review.batch(),fingerprint=review.fingerprint();
         JsonNode chunks=mapper.createArrayNode(),verified=null;
-        if(claudeNeeded&&!pages.isEmpty()){
+        if(claudeNeeded){
             // 이전 판정은 제출 때 한 번 정해 options 에 남긴다. 이어하기에서 다시 조회하면 사용자가 판정을 바꾼 것만으로 CONTEXT_CHANGED 가 난다
             // 텍스트로 저장한다: JSONB 는 키 순서를 바꿔서 지문이 달라지기 때문
             ArrayNode previous=batch==null?priorContext(review.submission(),in.job())
                 :(ArrayNode)parse(review.options().path("previousDecisions").asText("[]"));
-            var body=claudeBody(in,review,checks,pages,previous);
+            var body=claudeBody(in,review,checks,blocks,previous);
             var forDigest=body.deepCopy();forDigest.remove("attempt");
-            String digest=hash(forDigest.toString().getBytes(StandardCharsets.UTF_8));
+            String digest=sha256(forDigest.toString());
             Instant submittedAt;
             if(batch==null){
                 if(!active(in))return null;
-                jdbc.update("UPDATE manual_review_jobs SET stage='CLAUDE_SUBMITTING',updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",in.job(),in.attempt());
+                stage(in,"CLAUDE_SUBMITTING");
                 var submitted=defect("POST","/defect-reviews/batches",body,120);
                 batch=submitted.path("batchId").asText();fingerprint=submitted.path("fingerprint").asText();
                 if(!SAFE_ID.matcher(batch).matches()||fingerprint.isBlank()||fingerprint.length()>200||!submitted.path("chunks").isArray())
@@ -804,7 +787,7 @@ public class ManualReviewService {
             }
             if(!awaitEnded(in,batch,submittedAt))return null;
             if(!active(in))return null;
-            jdbc.update("UPDATE manual_review_jobs SET stage='CLAUDE_VERIFYING',updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",in.job(),in.attempt());
+            stage(in,"CLAUDE_VERIFYING");
             verified=defect("POST","/defect-reviews/batches/"+batch+"/results",body,300);
             if(!fingerprint.equals(verified.path("fingerprint").asText()))throw new ProcessingFailure("FINGERPRINT_CHANGED");
         }
@@ -816,16 +799,9 @@ public class ManualReviewService {
             if(failures.size()>=chunks.size()){status="FAILED";error=failures.path(0).path("code").asText("CLAUDE_FAILED");}
             else status="PARTIAL";
         }
-        // 후보 합치기: 페이지 단계 후보(EOL) + Claude 후보 + 요약 후보(DOC_DOC). id 가 같으면 먼저 온 것
-        var document=manual(review.submission());
-        String filename=document==null?"":Objects.toString(document.originalFilename(),"");
-        var all=new ArrayList<ObjectNode>();
-        for(var candidate:output.path("candidates")){
-            if("EOL_SOFTWARE".equals(candidate.path("type").asText()))all.add(eolCandidate(candidate,filename));
-            else{var copy=(ObjectNode)candidate.deepCopy();finish(copy);all.add(copy);}
-        }
+        // 후보 합치기: 지원 종료(EOL) 후보 + Claude 후보. id 가 같으면 먼저 온 것
+        var all=new ArrayList<ObjectNode>(eol);
         if(verified!=null)for(var candidate:verified.path("candidates"))all.add(claudeCandidate(candidate));
-        if(checks.contains("DOC_DOC"))all.addAll(summaryCandidates(UUID.fromString(review.options().path("summaryId").asText())));
         var unique=new LinkedHashMap<String,ObjectNode>();
         for(var candidate:all)unique.putIfAbsent(candidate.path("id").asText(),candidate);
         // 같은 후보의 이전 판정(다른 작업). 표시만 하고 판정을 옮기지는 않는다. 결과는 이 시점의 기준으로 고정된다
@@ -853,87 +829,38 @@ public class ManualReviewService {
         if(jdbc.update("UPDATE manual_review_jobs SET output=?::jsonb,updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",output.toString(),in.job(),in.attempt())!=1)return null;
         return new ClaudeEnd(status,error);
     }
-
-    /** 최신 요약이 실패했는지(이 제출). 요약 대기를 실패로 끝내는 기준이다 */
-    private boolean latestSummaryFailed(UUID submission){
-        return "FAILED".equals(jdbc.query("SELECT status FROM test_set_summaries WHERE submission_id=? ORDER BY created_at DESC LIMIT 1",
-            (rs,n)->rs.getString(1),submission).stream().findFirst().orElse(""));
-    }
     /**
-     * 요약이 필요한 통합 검토는 페이지 추출 뒤, Claude 맥락을 만들기 전에 요약이 생길 때까지 기다린다.
-     * 생기면 summaryId 를 options 에 저장하고 요약 대기 표시를 지운다. 일시정지·attempt 교체면 null.
+     * 통합 검토 한 번: PREPARING(블록) → EOL → Claude 배치. 단계 이름을 진행 표시로 쓴다(페이지 진행률은 없다).
+     * 일시정지·attempt 교체로 넘어간 경우에는 끝내지 않는다.
      */
-    private Review awaitSummary(Input in,Review review)throws InterruptedException{
-        var options=review.options();
-        var checks=new ArrayList<String>();options.path("checks").forEach(c->checks.add(c.asText()));
-        if(!needsSummary(checks)||options.hasNonNull("summaryId"))return review;
-        jdbc.update("UPDATE manual_review_jobs SET stage='SUMMARY_WAITING',updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",in.job(),in.attempt());
-        Instant limit=Instant.now().plus(SUMMARY_LIMIT);
-        Instant next=Instant.now();
-        while(true){
-            if(!active(in))return null;
-            if(!Instant.now().isBefore(next)){
-                var fresh=summaries.fresh(review.submission());
-                if(fresh.isPresent()){
-                    var saved=mapper.createObjectNode().put("summaryId",fresh.get().summaryId().toString());
-                    if(jdbc.update("UPDATE manual_review_jobs SET options=(options-'summaryPending')||?::jsonb,updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",
-                            saved.toString(),in.job(),in.attempt())!=1)return null;
-                    return review(in.job());
-                }
-                if(latestSummaryFailed(review.submission()))throw new ProcessingFailure("TEST_SET_SUMMARY_FAILED");
-                next=Instant.now().plus(SUMMARY_POLL);
-            }
-            if(Instant.now().isAfter(limit))throw new ProcessingFailure("TEST_SET_SUMMARY_FAILED");
-            Thread.sleep(Math.min(1000,SUMMARY_POLL.toMillis()));
-        }
-    }
-
     private void analyze(Input in){
         String failure=null;
         try{
             if(!active(in))return;
             var review=review(in.job());
-            var body=mapper.createObjectNode().put("pdfBase64",Base64.getEncoder().encodeToString(in.bytes())).put("asOf",in.asOf().toString());
-            var prepared=remote("POST",path(in)+"/prepare",body,60);
-            int total=prepared.path("totalPages").asInt();String version=prepared.path("processorVersion").asText();
-            if(total<1||total>300||version.isBlank())throw new ProcessingFailure("INVALID_PROCESSOR_RESULT");
-            // extractorVersion 이 없는 구버전 응답이면 캐시를 쓰지 않고 기존 경로만 쓴다
-            String extractor=prepared.path("extractorVersion").asText("");
-            boolean cacheable=!extractor.isBlank()&&extractor.length()<=80;
-            // 통합 검토는 Claude 단계에 페이지 글자가 필요하므로 캐시가 되는 응답이어야 한다
-            if(review!=null&&!cacheable)throw new ProcessingFailure("PAGE_TEXT_UNAVAILABLE");
-            String sha=cacheable?hash(in.bytes()):null;
-            tx.executeWithoutResult(status->{
-                String old=jdbc.queryForObject("SELECT processor_version FROM manual_review_jobs WHERE job_id=? FOR UPDATE",String.class,in.job());
-                if(!active(in))return;
-                if(old!=null&&!old.equals(version))throw new ProcessingFailure("CONTEXT_CHANGED");
-                jdbc.update("UPDATE manual_review_jobs SET total_pages=?,processor_version=?,updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",total,version,in.job(),in.attempt());
-            });
-            long deadline=System.nanoTime()+TimeUnit.HOURS.toNanos(6);
-            for(int current=1;current<=total&&active(in);current++){
-                if(System.nanoTime()>deadline)throw new ProcessingFailure("TIME_LIMIT");
-                if(jdbc.queryForObject("SELECT count(*) FROM manual_review_pages WHERE job_id=? AND page_no=? AND complete",Integer.class,in.job(),current)>0)continue;
-                jdbc.update("UPDATE manual_review_jobs SET current_page=?,stage='EXTRACTING',updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",current,in.job(),in.attempt());
-                JsonNode cached=cacheable?cachedPage(sha,extractor,current):null;
-                var result=page(in,current,deadline,cached,review!=null);
-                if(result==null)return;
-                // 글자를 읽지 못한 페이지는 저장하지 않는다. 이어하기에서 다시 추출할 기회를 남긴다
-                if(cacheable&&cached==null&&result.path("extraction").isObject()&&result.path("extraction").path("emptyPages").isEmpty())cachePage(sha,extractor,current,total,result.path("extraction"));
-                checkpoint(in,current,total,result);
-            }
-            if(active(in)){
-                jdbc.update("UPDATE manual_review_jobs SET stage='FINALIZING',updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",in.job(),in.attempt());
-                if(!stopRemote(in)){pausing(in,"STOP_NOT_CONFIRMED");return;}
-                var output=aggregate(in.job(),total,in.asOf());
-                if(review==null){terminal(in,output.path("status").asText(),null);}
-                else{
-                    review=awaitSummary(in,review);
-                    if(review==null)return;
-                    var end=claude(in,review,sha,extractor,total,output);
-                    // null 이면 일시정지·attempt 교체로 이미 넘어간 것이므로 끝내지 않는다
-                    if(end!=null)terminal(in,end.status(),end.error());
+            if(review==null)throw new ProcessingFailure("INVALID_PROCESSOR_RESULT");
+            stage(in,"PREPARING");
+            var blocks=blocks(in.sources().targets());
+            var output=mapper.createObjectNode().put("asOf",in.asOf().toString()).put("status","COMPLETED");
+            output.put("blockCount",blocks.size()).put("rulesVersion",BLOCK_RULES_VERSION);
+            output.putArray("warnings");
+            var checks=new ArrayList<String>();review.options().path("checks").forEach(c->checks.add(c.asText()));
+            var eol=new ArrayList<ObjectNode>();
+            if(checks.contains("EOL")){
+                stage(in,"EOL");
+                var found=defect("POST","/eol/check",eolBody(in.asOf(),blocks),120);
+                if(!found.path("candidates").isArray())throw new ProcessingFailure("INVALID_PROCESSOR_RESULT");
+                var known=new HashSet<String>();for(var block:blocks)known.add(block.role()+"|"+block.blockId());
+                for(var candidate:found.path("candidates")){
+                    // 블록 위치가 검토 대상 블록에 없는 후보는 근거가 없으므로 버린다
+                    if(!known.contains(eolRole(candidate)+"|"+eolBlock(candidate)))continue;
+                    eol.add(eolCandidate(candidate));
                 }
             }
+            if(!active(in))return;
+            var end=claude(in,review,blocks,eol,output);
+            // null 이면 일시정지·attempt 교체로 이미 넘어간 것이므로 끝내지 않는다
+            if(end!=null)terminal(in,end.status(),end.error());
         }catch(InterruptedException e){Thread.currentThread().interrupt();failure="INTERRUPTED";}
         catch(ProcessingFailure e){failure=e.code;}
         catch(Exception e){failure="OCR_OR_LLM_UNAVAILABLE";}

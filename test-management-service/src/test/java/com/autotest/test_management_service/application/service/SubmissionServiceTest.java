@@ -62,12 +62,12 @@ class SubmissionServiceTest {
                 new DocumentFileParserFactory(java.util.List.of(new PdfFileParser())),
                 new FileTypeResolver()
         );
-        MockMultipartFile file = new MockMultipartFile("file", "document.txt", "text/plain", "not allowed".getBytes(StandardCharsets.UTF_8));
+        MockMultipartFile file = new MockMultipartFile("file", "document.csv", "text/csv", "not allowed".getBytes(StandardCharsets.UTF_8));
 
         com.autotest.test_management_service.exception.TestManagementException exception = assertThrows(com.autotest.test_management_service.exception.TestManagementException.class,
                 () -> service.submit(file, MEMBER_ID, PRODUCT_ID));
 
-        assertEquals("허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word만 업로드 가능합니다.", exception.getMessage());
+        assertEquals("허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word, TXT만 업로드 가능합니다.", exception.getMessage());
         verifyNoInteractions(submissionPersistenceService, fileStoragePort);
     }
 
@@ -87,7 +87,7 @@ class SubmissionServiceTest {
         com.autotest.test_management_service.exception.TestManagementException exception = assertThrows(com.autotest.test_management_service.exception.TestManagementException.class,
             () -> service.submit(file, MEMBER_ID, PRODUCT_ID));
 
-        assertEquals("허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word만 업로드 가능합니다.", exception.getMessage());
+        assertEquals("허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word, TXT만 업로드 가능합니다.", exception.getMessage());
         verifyNoInteractions(submissionPersistenceService, fileStoragePort);
         }
 

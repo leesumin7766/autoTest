@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, apiFetch, describeActiveJob, type ActiveJob } from './apiFetch'
 import { RunProgress } from './RunProgress'
 import { CandidateCard, type Candidate, type Decision, type DecisionBody } from './ManualReviewCandidate'
-import { criterionGroupLabels, criterionGroup, criterionNames, unverifiedReasonLabels, type CriterionGroup } from './defectCriteria'
+import { criterionGroupLabels, criterionGroup, criterionNames, roleLabels, unverifiedReasonLabels, type CriterionGroup } from './defectCriteria'
 
-export type ReviewManual = { fileId: string; originalFilename: string; status: string; format: string }
+/** 검토 대상 문서(사용자 매뉴얼·제품설명서). 형식은 가리지 않는다 */
+export type ReviewDocument = { role: string; fileId: string; originalFilename: string; status: string; format: string }
+/** 참고 자료 6종의 등록·처리 상태(status 가 PARSED 면 처리 완료) */
+export type ReferenceStatus = { role: string; status: string }
 type ClaudeOutput = {
   model?: string | null
   fingerprint?: string
@@ -18,22 +21,21 @@ type Output = {
 }
 type Review = { jobId: string; manualFileId: string; filename: string; status: string; createdAt: string; asOf: string; errorCode?: string; stale: boolean; decisions?: Record<string, Decision>; attempt?: number; resumable?: boolean; progress?: { totalPages: number; currentPage: number; completedPages: number; stage: string; elapsedMs: number }; output?: Output }
 type View = { job: Review | null; history: Review[]; activeElsewhere?: ActiveJob | null }
-type CheckKey = 'TYPO' | 'EOL' | 'DOC_CONTENT' | 'DOC_DOC' | 'DOC_MENU' | 'DOC_EXECUTION'
+type CheckKey = 'TYPO' | 'EOL' | 'DOC_CONTENT' | 'DOC_REFERENCE' | 'DOC_MENU' | 'DOC_EXECUTION'
 type Availability = { ok: boolean; text: string }
-type SummaryState = 'ready' | 'required' | 'stale' | 'running' | 'unknown'
 type CrawlAvailability = Availability & { jobId?: string; menuLocation: boolean }
-type Readiness = { summary: SummaryState; crawl: CrawlAvailability; execution: Availability }
-type SummaryView = { summary: { status: string } | null; stale: boolean | null }
+type Readiness = { crawl: CrawlAvailability; execution: Availability }
 type CrawlView = { job: { jobId: string; status: string; purpose?: string; updatedAt: string } | null }
 type MenuView = { job: { status: string; stale: boolean; generationMode?: string; crawlJobId?: string | null; output?: { completionStatus?: string } | null } | null; crawls?: { jobId: string; pageCount: number; createdAt: string }[] }
 type ExecutionView = { run: { status: string; passCount: number; failCount: number; naCount: number } | null }
 type DecisionFilter = 'ALL' | 'PENDING' | 'CONFIRMED' | 'DISMISSED'
 
-const labels: Record<string, string> = { RUNNING: '매뉴얼 분석 중', PAUSING: '중단 확인 중', PAUSED: '매뉴얼 검토 중단됨', COMPLETED: '검사 완료', PARTIAL: '일부 검사 미완료', FAILED: '분석 실패', INTERRUPTED: '분석 중단' }
-const stages: Record<string, string> = { SUMMARY_WAITING: '시험 세트 요약을 만드는 중', EXTRACTING: 'PDF 텍스트·OCR 확인 중', REVIEWING: '지원 종료 표기 검토 중', PAGE_DONE: '페이지 결과 저장 중', FINALIZING: '최종 결과 저장 중', CLAUDE_SUBMITTING: 'Claude 검토 요청 중', CLAUDE_WAITING: 'Claude 검토 대기 중(배치 처리)', CLAUDE_VERIFYING: '근거 확인·후보 정리 중', PAUSING: '현재 처리 중단 확인 중', PAUSED: '중단됨', INTERRUPTED: '중단됨', FAILED: '처리 실패', COMPLETED: '검토 완료', PARTIAL: '검토 종료 · 확인 필요' }
+const labels: Record<string, string> = { RUNNING: '검토 진행 중', PAUSING: '중단 확인 중', PAUSED: '검토 중단됨', COMPLETED: '검사 완료', PARTIAL: '일부 검사 미완료', FAILED: '분석 실패', INTERRUPTED: '분석 중단' }
+// EXTRACTING·PAGE_DONE·COUNTING 은 예전 페이지 단위 작업(totalPages > 0)의 기록을 보여 줄 때만 쓴다
+const stages: Record<string, string> = { PREPARING: '준비 중', EOL: '지원 종료 표기 확인 중', REVIEWING: '지원 종료 표기 검토 중', CLAUDE_SUBMITTING: 'Claude 검토 요청 중', CLAUDE_WAITING: 'Claude 검토 대기 중(배치 처리)', CLAUDE_VERIFYING: '근거 확인·후보 정리 중', FINALIZING: '최종 결과 저장 중', PAUSING: '현재 처리 중단 확인 중', PAUSED: '중단됨', INTERRUPTED: '중단됨', FAILED: '처리 실패', COMPLETED: '검토 완료', PARTIAL: '검토 종료 · 확인 필요', EXTRACTING: 'PDF 텍스트·OCR 확인 중', PAGE_DONE: '페이지 결과 저장 중' }
 const failures: Record<string, string> = {
   OCR_BUSY: '이전 OCR 작업이 처리 중입니다. 잠시 후 다시 시작해 주세요.',
-  SERVER_RESTARTED: '서버가 재시작되어 중단됐습니다. 저장된 페이지부터 이어서 검토할 수 있습니다.',
+  SERVER_RESTARTED: '서버가 재시작되어 중단됐습니다. 이어서 검토할 수 있습니다.',
   RESULT_TOO_LARGE: '결과 크기 한도를 초과했습니다. 문서를 나누어 다시 등록해 주세요.',
   TEXT_TOO_LARGE: '추출 텍스트 한도를 초과했습니다. 문서를 나누어 다시 등록해 주세요.',
   CONTEXT_CHANGED: '근거 자료나 검사 기준이 바뀌었습니다. 기존 결과는 보존되며 새 검토가 필요합니다.',
@@ -47,38 +49,29 @@ const failures: Record<string, string> = {
   INPUT_TOO_LARGE: '검토 입력이 한도를 넘었습니다. 문서를 나누어 다시 등록하거나 검사 항목을 줄여 주세요.',
   SERVICE_UNAVAILABLE: '매뉴얼 검토 서비스에 연결할 수 없어 중단했습니다. 서비스가 켜진 뒤 이어서 검토할 수 있습니다.',
   STOP_NOT_CONFIRMED: '처리 중단을 아직 확인하지 못했습니다. 중단 확인을 재시도해 주세요. 15분 안에 확인되지 않으면 자동으로 정리됩니다.',
-  STOP_CONFIRMED_LATE: '처리 중단이 늦게 확인되어 정리했습니다. 저장된 페이지부터 이어서 검토할 수 있습니다.',
-  STOP_TIMEOUT: '15분 동안 처리 중단을 확인하지 못해 정리했습니다. 저장된 페이지부터 이어서 검토할 수 있습니다.',
-  TEST_SET_SUMMARY_FAILED: '시험 세트 요약을 만들지 못했습니다. 01 자료 등록에서 요약 상태를 확인하세요.',
+  STOP_CONFIRMED_LATE: '처리 중단이 늦게 확인되어 정리했습니다. 저장된 결과부터 이어서 검토할 수 있습니다.',
+  STOP_TIMEOUT: '15분 동안 처리 중단을 확인하지 못해 정리했습니다. 저장된 결과부터 이어서 검토할 수 있습니다.',
 }
 const claudeFailureLabels: Record<string, string> = { CLAUDE_ERRORED: '모델 처리 오류', CLAUDE_CANCELED: '취소됨', CLAUDE_EXPIRED: '배치 만료', CLAUDE_REFUSED: '모델이 처리를 거절함', CLAUDE_TRUNCATED: '결과가 한도를 넘어 잘림' }
+const documentStatusLabels: Record<string, string> = { PARSED: '처리 완료', FAILED: '처리 실패', UPLOADED: '처리 전' }
 const checkOptions: { value: CheckKey; name: string; description: string; requires?: 'crawl' | 'execution'; requirement?: string }[] = [
   { value: 'TYPO', name: '오탈자·용어 표기', description: '철자·띄어쓰기·같은 대상의 다른 표기' },
   { value: 'EOL', name: '지원 종료 SW 표기', description: '기준표(lifecycle.json)로 코드 판단' },
   { value: 'DOC_CONTENT', name: '설명서 필수 내용', description: '목차·공급자·지원·설치·문제해결 정보 등 누락' },
-  { value: 'DOC_DOC', name: '문서 간 차이', description: '시험 세트 요약의 문서 간 차이·업체 요청 후보' },
+  { value: 'DOC_REFERENCE', name: '참고 자료와 다른 내용', description: '시험합의서·기능리스트 등 참고 자료와 다르게 적힌 내용' },
   { value: 'DOC_MENU', name: '설명서 ↔ 실제 화면(02 수집)', description: '메뉴 경로·버튼명·화면 구성 차이', requires: 'crawl', requirement: '화면 수집 근거' },
   { value: 'DOC_EXECUTION', name: '설명서 ↔ 시험 실행 결과', description: '설명서 동작과 05 실행 결과 차이', requires: 'execution', requirement: '시험 실행 근거' },
 ]
-const checkNames: Record<string, string> = Object.fromEntries(checkOptions.map(option => [option.value, option.name]))
-const defaultChecks: CheckKey[] = ['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_DOC']
-const summaryTexts: Record<SummaryState, string> = {
-  ready: '있음',
-  required: '없음 — 검토를 시작하면 자동으로 만듭니다',
-  stale: '문서가 바뀌어 오래됨 — 검토를 시작하면 자동으로 다시 만듭니다',
-  running: '생성 중',
-  unknown: '확인하지 못함(시작할 때 서버가 최종 판단)',
-}
+// 예전 작업의 검사 항목(문서 간 차이)도 이름으로 보여 준다
+const checkNames: Record<string, string> = { ...Object.fromEntries(checkOptions.map(option => [option.value, option.name])), DOC_DOC: '문서 간 차이(예전 검사)' }
+const defaultChecks: CheckKey[] = ['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_REFERENCE']
+const referenceRoleCount = Object.keys(roleLabels).length
 const unknownAvailability: Availability = { ok: false, text: '확인하지 못함' }
 const unknownCrawl: CrawlAvailability = { ...unknownAvailability, menuLocation: false }
 const checking: Availability = { ok: false, text: '확인 중' }
 
-function summaryStateOf(view: SummaryView): SummaryState {
-  if (!view.summary) return 'required'
-  if (view.summary.status === 'RUNNING') return 'running'
-  if (view.summary.status !== 'COMPLETED') return 'required'
-  if (view.stale === null) return 'unknown'
-  return view.stale ? 'stale' : 'ready'
+function statusLabel(status: string): string {
+  return documentStatusLabels[status] ?? status
 }
 // 02 화면 수집: 서버와 같은 기준(완료됐고 수집 페이지가 있는 가장 최근 CRAWL)으로 본다. 완료 목록은 functional-menu 의 crawls 를 쓰고,
 // 최근 작업 상태(진행 중 등)는 playwright-crawls 로 덧붙인다. 메뉴 위치는 승인 메뉴트리가 그 수집으로 만들어졌을 때만 표시한다
@@ -102,21 +95,23 @@ function executionAvailability(view: ExecutionView): Availability {
   if (graded === 0) return { ok: false, text: '판정된 항목이 없습니다' }
   return { ok: true, text: `사용 가능 (판정 ${graded}건)` }
 }
+// 새 작업은 단계만 보여 준다. 예전 페이지 단위 작업(totalPages > 0)만 페이지 수를 붙인다
 function progressLabel(progress: NonNullable<Review['progress']>): string {
   if (progress.stage === 'COUNTING') return progress.totalPages ? '전체 페이지 수와 원본 확인 중' : '전체 페이지 수 확인 중'
-  if (progress.stage.startsWith('CLAUDE_')) return stages[progress.stage] || 'Claude 검토 처리 중'
-  return `${stages[progress.stage] || '처리 중'} · 현재 ${progress.currentPage} / ${progress.totalPages}페이지`
+  const label = stages[progress.stage] || '처리 중'
+  if (progress.totalPages > 0 && !progress.stage.startsWith('CLAUDE_')) return `${label} · 현재 ${progress.currentPage} / ${progress.totalPages}페이지`
+  return label
 }
 function warningText(warning: string): string {
   const page = /^PAGE_TEXT_UNAVAILABLE:p(\d+)$/.exec(warning)
   if (page) return `${page[1]}페이지 글자를 읽지 못해 Claude 검토에서 빠졌습니다.`
-  if (warning === 'CLAUDE_NO_PAGE_TEXT') return 'Claude 검토에 쓸 페이지 글자가 없어 설명서 검토를 하지 못했습니다.'
+  if (warning === 'CLAUDE_NO_PAGE_TEXT') return 'Claude 검토에 쓸 글자가 없어 설명서 검토를 하지 못했습니다.'
   return warning
 }
 // 시작을 막는 서버 오류 코드: 이 경우 근거 자료 상태를 서버 기준으로 다시 읽는다
 const readinessErrors = new Set(['DEFECT_REVIEW_CRAWL_REQUIRED', 'DEFECT_REVIEW_MENU_NOT_APPROVED', 'EXECUTION_NOT_AVAILABLE'])
 
-export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, memberId, active = true }: { manual?: ReviewManual; onDocuments: () => void; onCrawl: () => void; submissionId: string; memberId: string; active?: boolean }) {
+export function ManualReviewPanel({ targets, references, onDocuments, onCrawl, submissionId, memberId, active = true }: { targets: ReviewDocument[]; references: ReferenceStatus[]; onDocuments: () => void; onCrawl: () => void; submissionId: string; memberId: string; active?: boolean }) {
   const [view, setView] = useState<View>({ job: null, history: [] })
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [starting, setStarting] = useState(false)
   const [selected, setSelected] = useState(''), [filter, setFilter] = useState<CriterionGroup | 'ALL'>('ALL'), [decisionFilter, setDecisionFilter] = useState<DecisionFilter>('ALL')
@@ -127,7 +122,10 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
   const mutation = useRef(0)
   const [receivedAt, setReceivedAt] = useState(Date.now())
   const [pendingAction, setPendingAction] = useState('')
-  const pdf = manual?.status === 'PARSED' && manual.format.toUpperCase() === 'PDF'
+  const readyTargets = targets.filter(item => item.status === 'PARSED')
+  const hasReadyTarget = readyTargets.length > 0
+  const targetKey = targets.map(item => `${item.role}:${item.fileId}`).join('|')
+  const readyReferences = references.filter(item => item.status === 'PARSED')
   const base = `/api/submissions/${submissionId}/manual-reviews`
   const load = useCallback(async (signal: AbortSignal) => {
     const generation = mutation.current
@@ -139,12 +137,11 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
     } catch (e) { if (!signal.aborted) setError(e instanceof Error ? e.message : '검토 이력을 불러오지 못했습니다.') }
     finally { if (!signal.aborted) setLoading(false) }
   }, [base, memberId, selected])
-  // 근거 자료 준비 상태: 시험 세트 요약, 승인 메뉴트리(화면 수집), 05 시험 실행 결과. 조회 실패는 '확인하지 못함'으로 둔다
+  // 근거 자료 준비 상태: 승인 메뉴트리(화면 수집)와 05 시험 실행 결과. 조회 실패는 '확인하지 못함'으로 둔다
   const loadReadiness = useCallback(async (signal: AbortSignal) => {
     const root = `/api/submissions/${submissionId}`
     const headers = { 'X-Member-Id': memberId }
-    const [summary, crawl, menu, execution] = await Promise.allSettled([
-      apiFetch(`${root}/test-set-summary`, { signal, headers }).then(r => r.json() as Promise<SummaryView>),
+    const [crawl, menu, execution] = await Promise.allSettled([
       apiFetch(`${root}/playwright-crawls`, { signal, headers }).then(r => r.json() as Promise<CrawlView>),
       apiFetch(`${root}/functional-menu`, { signal, headers }).then(r => r.json() as Promise<MenuView>),
       apiFetch(`${root}/executions`, { signal, headers }).then(r => r.json() as Promise<ExecutionView>),
@@ -152,31 +149,29 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
     if (signal.aborted) return
     // 메뉴 조회가 실패해도 수집 가용성은 그대로 보여 준다(메뉴 위치만 빠진다)
     setReadiness({
-      summary: summary.status === 'fulfilled' ? summaryStateOf(summary.value) : 'unknown',
       crawl: crawl.status === 'fulfilled' || menu.status === 'fulfilled' ? crawlAvailability(crawl.status === 'fulfilled' ? crawl.value : null, menu.status === 'fulfilled' ? menu.value : null) : unknownCrawl,
       execution: execution.status === 'fulfilled' ? executionAvailability(execution.value) : unknownAvailability,
     })
   }, [submissionId, memberId])
   useEffect(() => {
-    if (!active || !manual || !submissionId) return
+    if (!active || !hasReadyTarget || !submissionId) return
     const controller = new AbortController()
     void load(controller.signal)
     // 이 문서 세트의 검토가 진행 중이면 3초마다, 다른 곳의 검토가 서비스를 쓰고 있으면 10초마다 다시 읽어 풀리는 즉시 시작할 수 있게 한다
     const every = ['RUNNING', 'PAUSING'].includes(view.job?.status || '') ? 3000 : view.activeElsewhere ? 10000 : 0
     const timer = every ? setInterval(() => void load(controller.signal), every) : undefined
     return () => { controller.abort(); if (timer) clearInterval(timer) }
-  }, [active, manual?.fileId, submissionId, load, view.job?.status, view.activeElsewhere])
+  }, [active, hasReadyTarget, targetKey, submissionId, load, view.job?.status, view.activeElsewhere])
   useEffect(() => {
-    if (!active || !manual || !submissionId) return
+    if (!active || !hasReadyTarget || !submissionId) return
     const controller = new AbortController()
     void loadReadiness(controller.signal)
     return () => controller.abort()
-  }, [active, manual?.fileId, submissionId, loadReadiness])
+  }, [active, hasReadyTarget, targetKey, submissionId, loadReadiness])
   useEffect(() => () => action.current?.abort(), [])
   const busy = ['RUNNING', 'PAUSING'].includes(view.job?.status || '')
-  // 화면 수집·실행 결과는 사용 가능할 때만 고른다. 시험 세트 요약은 서버가 시작 때 없거나 오래됐으면 만들고 기다린다
+  // 화면 수집·실행 결과는 사용 가능할 때만 고른다
   const effectiveChecks = checks.filter(check => check === 'DOC_MENU' ? readiness?.crawl.ok === true : check === 'DOC_EXECUTION' ? readiness?.execution.ok === true : true)
-  const summaryState = readiness?.summary ?? 'unknown'
   const toggleCheck = (check: CheckKey) => setChecks(current => current.includes(check) ? current.filter(item => item !== check) : [...current, check])
   const start = async (kind = 'start') => {
     mutation.current++
@@ -215,9 +210,10 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
       return true
     } catch (e) { setError(e instanceof Error ? e.message : '후보 판정을 저장하지 못했습니다.'); return false }
   }
-  if (!manual || manual.status !== 'PARSED') return <div className="workspace-empty">
-    <h2>제품 매뉴얼을 등록해 주세요</h2>
-    <p>01 자료 등록에서 제품 매뉴얼의 업로드와 문서 처리를 완료하면 검토 대상을 확인할 수 있습니다.</p>
+  if (!hasReadyTarget) return <div className="workspace-empty">
+    <h2>사용자 매뉴얼 또는 제품설명서를 등록해 주세요</h2>
+    <p>01 자료 등록에서 사용자 매뉴얼 또는 제품설명서의 업로드와 문서 처리를 완료하면 검토할 수 있습니다. 파일 형식은 가리지 않습니다.</p>
+    {targets.length > 0 && <p role="status">등록된 문서가 아직 처리되지 않았습니다: {targets.map(item => `${roleLabels[item.role]} ${statusLabel(item.status)}`).join(', ')}</p>}
     <button type="button" className="primary-button" onClick={onDocuments}>자료 등록으로 이동</button>
   </div>
   const job = view.job
@@ -228,17 +224,30 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
     && (decisionFilter === 'ALL' || (job?.decisions?.[item.id]?.decision ?? 'PENDING') === decisionFilter)
     && (!novelOnly || !item.previousDecision))
   const usage = claude?.usage ?? {}
+  const targetSummary = readyTargets.map(item => roleLabels[item.role]).join(' · ')
   return <section className="manual-review-panel" aria-label="매뉴얼 검토 설정">
     <div className="manual-review-target">
-      <div><h2>검토 대상 매뉴얼</h2><p>{manual.originalFilename}</p><small>{manual.format.toUpperCase()} · 등록 완료</small></div>
+      <div>
+        <h2>검토 대상</h2>
+        <ul className="manual-review-target-list">
+          {(['MANUAL', 'PRODUCT_DESCRIPTION'] as const).map(role => {
+            const document = targets.find(item => item.role === role)
+            return <li key={role}>
+              <strong>{roleLabels[role]}</strong>
+              {document
+                ? <><span>{document.originalFilename}</span> <small>{document.format.toUpperCase()} · {statusLabel(document.status)}</small></>
+                : <small>등록 안 됨</small>}
+            </li>
+          })}
+        </ul>
+      </div>
       <span className="workspace-badge">모든 결과는 확인 필요 후보</span>
     </div>
-    <p>등록된 제품 매뉴얼을 대상으로 검토합니다. 검사 항목에 따라 화면 수집 결과와 05 시험 실행 결과를 근거로 함께 씁니다.</p>
+    <p className="manual-review-reference-line"><strong>참고 자료</strong>: {readyReferences.length > 0 ? readyReferences.map(item => roleLabels[item.role] ?? item.role).join(', ') : '처리된 참고 자료 없음'} <small>({referenceRoleCount}종 중 {readyReferences.length}종 처리됨)</small></p>
     <div className="manual-review-readiness" aria-label="근거 자료 준비 상태">
       <h3>근거 자료 준비 상태</h3>
       <ul>
-        <li><strong>01 자료 등록</strong>: 매뉴얼 등록됨</li>
-        <li><strong>시험 세트 요약</strong>: {readiness ? summaryTexts[summaryState] : checking.text}</li>
+        <li><strong>01 자료 등록</strong>: 검토 대상 {targetSummary} 처리됨 · 참고 자료 {readyReferences.length} / {referenceRoleCount}종 처리됨</li>
         <li><strong>02 화면 수집</strong>: {readiness ? readiness.crawl.text : checking.text}{readiness && !readiness.crawl.ok && <> <button type="button" className="quiet-button" onClick={onCrawl}>02 화면 수집으로 이동</button></>}</li>
         {readiness?.crawl.ok && readiness.crawl.menuLocation && <li className="manual-review-note">03 승인 메뉴트리의 메뉴 위치 포함</li>}
         <li><strong>05 시험 실행</strong>: {readiness ? readiness.execution.text : checking.text}</li>
@@ -257,13 +266,12 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
     </fieldset>
     <div className="manual-review-pending">
       <h3>자동 검토</h3>
-      <p>원문은 수정하지 않습니다. 텍스트가 있는 PDF 페이지는 직접 읽고, 스캔 페이지는 로컬 OCR로 처리합니다. 오탈자와 설명서 검토는 Claude가 배치로 처리합니다. 이미지 안의 글자를 검사하지 못한 경우 별도로 알립니다. 문서가 길면 처리에 시간이 걸립니다.</p>
-      <p>Claude 검사는 배치로 처리해 비용을 줄입니다. 결과까지 수 분~수 시간 걸릴 수 있으며, 화면을 닫아도 서버에서 계속 진행됩니다.</p>
-      {!pdf && <p role="status">현재 자동 검토는 50 MiB 이하 PDF 매뉴얼을 지원합니다.</p>}
+      <p>원문은 수정하지 않습니다. 검토 대상 문서는 등록할 때 추출한 글자로 검토하며, 파일 형식(PDF·Word·Excel·HWP 등)은 가리지 않습니다. 참고 자료는 시험 세트를 이해하는 데만 쓰며, 결함 후보는 사용자 매뉴얼·제품설명서 쪽에만 냅니다.</p>
+      <p>Claude 검사는 배치로 처리해 비용을 줄입니다. 결과까지 수 분~수 시간 걸릴 수 있으며, 화면을 닫아도 서버에서 계속 진행됩니다. 문서가 길면 처리에 시간이 걸립니다.</p>
       <div className="manual-review-toolbar">
-        <button type="button" className="primary-button" disabled={!pdf || loading || starting || !!view.activeElsewhere || busy || effectiveChecks.length === 0} onClick={() => void start()}>{pendingAction === 'start' ? '검토 요청 중…' : '매뉴얼 검토 시작'}</button>
+        <button type="button" className="primary-button" disabled={loading || starting || !!view.activeElsewhere || busy || effectiveChecks.length === 0} onClick={() => void start()}>{pendingAction === 'start' ? '검토 요청 중…' : '검토 시작'}</button>
         {busy && <button type="button" className="quiet-button" disabled={starting} onClick={() => void start('pause')}>{pendingAction === 'pause' ? '중단 요청 중…' : view.job?.status === 'PAUSING' ? '중단 확인 재시도' : '검토 중단'}</button>}
-        {job?.resumable && !job.stale && !busy && <button type="button" className="primary-button" disabled={!pdf || starting || loading || !!view.activeElsewhere} onClick={() => void start('resume')}>{pendingAction === 'resume' ? '이어 작업 요청 중…' : '이어서 검토'}</button>}
+        {job?.resumable && !job.stale && !busy && <button type="button" className="primary-button" disabled={starting || loading || !!view.activeElsewhere} onClick={() => void start('resume')}>{pendingAction === 'resume' ? '이어 작업 요청 중…' : '이어서 검토'}</button>}
         <button type="button" className="quiet-button" disabled={loading || starting} onClick={() => { const controller=new AbortController(); action.current?.abort(); action.current=controller; void load(controller.signal); void loadReadiness(controller.signal) }}>검토 이력 새로고침</button>
       </div>
       {view.activeElsewhere && <p role="status" className="manual-review-blocked">검토 서비스는 한 번에 한 문서만 처리합니다. {describeActiveJob(view.activeElsewhere)}</p>}
@@ -281,13 +289,13 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
         tone={job.status === 'COMPLETED' ? 'success' : busy ? 'active' : 'neutral'}
         completed={job.progress.completedPages} total={job.progress.totalPages || undefined}
         current={progressLabel(job.progress)}
-        progressText={job.progress.totalPages ? `완료 ${job.progress.completedPages} / ${job.progress.totalPages}페이지` : '페이지 수 확인 전'}
+        progressText={job.progress.totalPages ? `완료 ${job.progress.completedPages} / ${job.progress.totalPages}페이지` : undefined}
         progressAriaLabel="매뉴얼 페이지 검토 진행률"
-        metrics={[{label:'완료 페이지',value:job.progress.completedPages},...(job.progress.totalPages ? [{label:'남은 페이지',value:Math.max(0,job.progress.totalPages-job.progress.completedPages)}] : [])]}
-        note="완료한 페이지와 후보는 저장됩니다. 중단한 페이지는 이어서 검토할 때 다시 처리하며, 중단해 둔 시간은 실행 시간에 포함하지 않습니다."
+        metrics={job.progress.totalPages ? [{label:'완료 페이지',value:job.progress.completedPages},{label:'남은 페이지',value:Math.max(0,job.progress.totalPages-job.progress.completedPages)}] : []}
+        note="완료한 결과와 후보는 저장됩니다. 중단한 부분은 이어서 검토할 때 다시 처리하며, 중단해 둔 시간은 실행 시간에 포함하지 않습니다."
       /></section>}
-      {job.stale && <p role="status">이 결과는 이전 매뉴얼의 검토 이력입니다. 현재 매뉴얼을 새로 검토해 주세요.</p>}
-      {job.status === 'RUNNING' && <p role="status"><span className="spinner" /> PDF 텍스트 확인, 지원 종료 표기 검토, Claude 검토를 진행 중입니다. 다른 탭으로 이동해도 서버에서 계속 처리합니다.</p>}
+      {job.stale && <p role="status">등록 문서가 바뀌었습니다. 이 결과는 이전 문서 기준이므로 현재 문서로 다시 검토해 주세요.</p>}
+      {job.status === 'RUNNING' && <p role="status"><span className="spinner" /> 검토 대상 준비, 지원 종료 표기 검토, Claude 검토를 진행 중입니다. 다른 탭으로 이동해도 서버에서 계속 처리합니다.</p>}
       {['FAILED', 'INTERRUPTED'].includes(job.status) && <p role="status">{failures[job.errorCode || ''] || '문서 처리 또는 검토 서비스 연결에 실패했습니다. 검사 완료로 취급하지 않습니다.'}</p>}
       {job.status === 'PAUSING' && <p role="status">{failures[job.errorCode || ''] || '현재 처리의 중단을 확인하고 있습니다. 확인되면 이어서 검토할 수 있습니다.'}</p>}
       {output && <>
@@ -296,7 +304,7 @@ export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, 
         {claude && <p>Claude 사용: {claude.model ?? '모델 미확인'} · 입력 {usage.input ?? 0} / 캐시 읽기 {usage.cacheRead ?? 0} / 출력 {usage.output ?? 0} 토큰 · 근거 미확인으로 뺀 후보 {claude.unverified?.length ?? 0}건</p>}
         {claude?.fingerprint?.includes('mode:mock') && <p role="status" className="manual-review-mock">MOCK 결과 — 실제 분석 아님</p>}
         {claude?.failures && claude.failures.length > 0 && <div className="manual-review-warning">
-          {claude.failures.map((item, index) => <p key={index}>{item.customId} 페이지: {claudeFailureLabels[item.code] ?? item.code}</p>)}
+          {claude.failures.map((item, index) => <p key={index}>{item.customId} 묶음: {claudeFailureLabels[item.code] ?? item.code}</p>)}
         </div>}
         {!claude && output.reviewedChunks !== undefined && <p>오탈자 검사 완료 {output.reviewedChunks}구간 · 미완료 {output.failedChunks ?? 0}구간</p>}
         {output.catalogProducts && output.catalogProducts.length > 0 && <p>지원 종료 기준: {output.catalogProducts.join(', ')} · {output.catalogVersion}</p>}

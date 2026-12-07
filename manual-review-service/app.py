@@ -22,8 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 import claude_client as cc
 import defect_review
-import summaries
-from review import review_blocks, load_catalog, ReviewFailure
+from review import review_blocks, lifecycle_check, load_catalog, ReviewFailure
 from tasks import TaskRuntime, Cancelled, Busy
 
 app = FastAPI()
@@ -283,41 +282,9 @@ def analyze(body: Analysis):
         slot.release()
 
 
-class SummaryDocument(BaseModel):
-    role: Literal['AGREEMENT', 'FUNCTION_LIST', 'MANUAL', 'CONSULTATION', 'PRODUCT_INFO', 'PRODUCT_DESCRIPTION']
-    filename: str = Field(min_length=1, max_length=255)
-    status: Literal['PARSED', 'UNREADABLE']
-    # Per-document cap is looser than the total cap so an oversized total is reported as INPUT_TOO_LARGE, not a validation error.
-    text: str | None = Field(default=None, max_length=10_000_000)
-    reason: str | None = Field(default=None, pattern=r'^[A-Z][A-Z_]{0,39}$')
-
-    @model_validator(mode='after')
-    def body_matches_status(self):
-        if self.status == 'PARSED' and not (self.text or '').strip():
-            raise ValueError('PARSED document needs text')
-        if self.status == 'UNREADABLE' and self.text is not None:
-            raise ValueError('UNREADABLE document carries no text')
-        return self
-
-
-class SummaryRequest(BaseModel):
-    documents: list[SummaryDocument] = Field(min_length=1, max_length=6)
-
-    @model_validator(mode='after')
-    def roles_are_unique(self):
-        if len({document.role for document in self.documents}) != len(self.documents):
-            raise ValueError('roles must be unique')
-        return self
-
-
 # Claude failures become HTTP statuses; the body carries only the error code (never the SDK message).
 CLAUDE_STATUS = {'INPUT_TOO_LARGE': 413, 'CLAUDE_REFUSED': 422, 'CLAUDE_TRUNCATED': 422, 'CLAUDE_RATE_LIMIT': 429,
                   'CLAUDE_BAD_OUTPUT': 502, 'CLAUDE_BAD_REQUEST': 502}
-
-
-def summary_failure(error):
-    code = error.code if isinstance(error, cc.ClaudeError) else 'SUMMARY_FAILED'
-    return HTTPException(CLAUDE_STATUS.get(code, 503), code)
 
 
 def review_failure(error):
@@ -325,38 +292,49 @@ def review_failure(error):
     return HTTPException(CLAUDE_STATUS.get(code, 503), code)
 
 
-@app.get('/summaries/fingerprint', dependencies=[Depends(internal)])
-def summary_fingerprint():
-    try:
-        return {'fingerprint': summaries.summary_fingerprint()}
-    except Exception as error:
-        raise summary_failure(error)
+class EolBlock(BaseModel):
+    # Lifecycle checks run on review targets only (defect-criteria.md section 0).
+    role: Literal['MANUAL', 'PRODUCT_DESCRIPTION']
+    blockId: str = Field(min_length=1, max_length=64)
+    text: str = Field(max_length=10_000)
 
 
-@app.post('/summaries', dependencies=[Depends(internal)])
-def summarize_documents(body: SummaryRequest):
-    documents = [document.model_dump() for document in body.documents]
-    try:
-        return summaries.summarize(documents)
-    except Exception as error:
-        raise summary_failure(error)
+class EolCheckRequest(BaseModel):
+    asOf: date
+    blocks: list[EolBlock] = Field(max_length=5000)
+
+
+@app.post('/eol/check', dependencies=[Depends(internal)])
+def check_eol(body: EolCheckRequest):
+    blocks = [block.model_dump() for block in body.blocks]
+    return {'candidates': lifecycle_check(blocks, body.asOf)}
+
+
+ReferenceRole = Literal['AGREEMENT', 'FUNCTION_LIST', 'MANUAL', 'CONSULTATION', 'PRODUCT_INFO', 'PRODUCT_DESCRIPTION']
+
+
+class DefectReference(BaseModel):
+    role: ReferenceRole
+    filename: str = Field(min_length=1, max_length=255)
+    # Whole extracted text of the document. The total is capped in defect_review.plan (refused, never truncated).
+    text: str = Field(max_length=10_000_000)
 
 
 class DefectBlock(BaseModel):
-    # Same field names as the page extraction blocks, so cached extractions pass through unchanged.
     blockId: str = Field(min_length=1, max_length=64)
-    text: str = Field(max_length=2_000_000)
-    bbox: list | None = None
+    text: str = Field(max_length=10_000)
 
 
-class DefectPage(BaseModel):
-    page: int = Field(ge=1, le=300)
-    blocks: list[DefectBlock] = Field(max_length=5000)
+class DefectTarget(BaseModel):
+    role: Literal['MANUAL', 'PRODUCT_DESCRIPTION']
+    filename: str = Field(min_length=1, max_length=255)
+    blocks: list[DefectBlock] = Field(min_length=1, max_length=5000)
 
-
-class DefectSummary(BaseModel):
-    summaryId: str = Field(min_length=1, max_length=100)
-    output: dict
+    @model_validator(mode='after')
+    def block_ids_are_unique(self):
+        if len({block.blockId for block in self.blocks}) != len(self.blocks):
+            raise ValueError('blockId must be unique within a target')
+        return self
 
 
 class ScreenNode(BaseModel):
@@ -414,7 +392,6 @@ class PreviousDecision(BaseModel):
 
 
 class DefectContext(BaseModel):
-    summary: DefectSummary
     screens: Screens | None = None
     execution: Execution | None = None
     previousDecisions: list[PreviousDecision] = Field(default_factory=list, max_length=200)
@@ -423,14 +400,17 @@ class DefectContext(BaseModel):
 class DefectReviewRequest(BaseModel):
     jobId: UUID
     attempt: int = Field(ge=1)
-    checks: list[Literal['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_MENU', 'DOC_EXECUTION', 'DOC_DOC']] = Field(max_length=6)
-    pages: list[DefectPage] = Field(min_length=1, max_length=300)
+    checks: list[Literal['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_REFERENCE', 'DOC_MENU', 'DOC_EXECUTION']] = Field(max_length=6)
+    references: list[DefectReference] = Field(max_length=6)
+    targets: list[DefectTarget] = Field(min_length=1, max_length=2)
     context: DefectContext
 
     @model_validator(mode='after')
-    def pages_are_unique(self):
-        if len({page.page for page in self.pages}) != len(self.pages):
-            raise ValueError('page numbers must be unique')
+    def roles_are_unique(self):
+        if len({item.role for item in self.references}) != len(self.references):
+            raise ValueError('reference roles must be unique')
+        if len({item.role for item in self.targets}) != len(self.targets):
+            raise ValueError('target roles must be unique')
         return self
 
 

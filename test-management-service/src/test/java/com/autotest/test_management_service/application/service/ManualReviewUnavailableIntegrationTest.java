@@ -57,8 +57,10 @@ class ManualReviewUnavailableIntegrationTest {
     }
     UUID pausing(String age){
         var job=UUID.randomUUID();
-        jdbc.update("INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,stage,error_code,attempt_started_at,updated_at) "
-            +"VALUES(?,?,98201,?,'fixture.pdf',?,'PAUSING',current_date,'PAUSING','STOP_NOT_CONFIRMED',now()-?::interval,now()-?::interval)",job,submission,file,"0".repeat(64),age,age);
+        // 지문은 지금 입력과 같게, options 가 있고 Claude 결과가 없으니 이어할 Claude 단계가 남은 작업이다
+        var doc=new ManualReviewService.Doc(com.autotest.test_management_service.domain.submission.SubmissionType.MANUAL,file,"fixture.pdf","fixture source");
+        jdbc.update("INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,stage,error_code,attempt_started_at,updated_at,options) "
+            +"VALUES(?,?,98201,?,'fixture.pdf',?,'PAUSING',current_date,'PAUSING','STOP_NOT_CONFIRMED',now()-?::interval,now()-?::interval,'{}'::jsonb)",job,submission,file,ManualReviewService.digest(List.of(doc),List.of(doc)),age,age);
         return job;
     }
 
@@ -74,7 +76,7 @@ class ManualReviewUnavailableIntegrationTest {
         assertEquals("INTERRUPTED",jdbc.queryForObject("SELECT status FROM manual_review_jobs WHERE job_id=?",String.class,job));
         assertEquals("SERVICE_UNAVAILABLE",jdbc.queryForObject("SELECT error_code FROM manual_review_jobs WHERE job_id=?",String.class,job));
         var view=service.get(submission,98201,job).path("job");
-        assertTrue(view.path("resumable").asBoolean(),"저장된 페이지부터 이어서 검토할 수 있어야 한다");
+        assertTrue(view.path("resumable").asBoolean(),"남은 Claude 단계부터 이어서 검토할 수 있어야 한다");
         assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM manual_review_jobs WHERE status IN ('RUNNING','PAUSING')",Integer.class));
     }
 

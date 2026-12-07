@@ -330,21 +330,10 @@
 .workspace .unresolved-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 5px 0; }
 .workspace .unresolved-reason { color: #6b7280; }
 
-/* 시험 세트 요약(4단계) */
-.test-set-summary { display: grid; gap: 16px; min-width: 0; margin-top: 24px; padding: 20px; border: 1px solid var(--line); border-radius: 8px; }
-.test-set-summary-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
-.test-set-summary-head h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
-.test-set-summary-head p { margin: 0; color: #6b7280; font-size: 13px; }
-.test-set-summary-actions { display: flex; align-items: center; gap: 10px; }
-.test-set-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-.test-set-summary-grid > section { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
-.test-set-summary-grid h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
-.test-set-summary-wide { grid-column: 1 / -1; }
-.test-set-summary-warning { margin: 0; padding: 10px 12px; border-left: 3px solid #c98a2b; background: rgba(201, 138, 43, 0.08); }
-.test-set-summary ul { margin: 6px 0; padding-left: 18px; display: grid; gap: 6px; }
-.test-set-summary-muted { color: #6b7280; }
-.test-set-summary small { color: #6b7280; }
-.test-set-evidence { margin-top: 4px; font-size: 12px; }
-.test-set-evidence summary, .test-set-summary details > summary { cursor: pointer; color: #374151; }
-.test-set-evidence blockquote { margin: 4px 0 0; padding: 6px 8px; border-left: 2px solid var(--line); background: #f9fafb; color: #374151; }
-.test-set-summary-stats { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+/* 01 자료 등록: 참고 자료 안내 한 줄 */
+.reference-role-note { margin: 12px 0 0; color: #4b5563; font-size: 13px; }
+
+/* 06 검토 대상·참고 자료 */
+.manual-review-target-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.manual-review-target-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.manual-review-reference-line { margin: 0; font-size: 13px; color: #374151; }

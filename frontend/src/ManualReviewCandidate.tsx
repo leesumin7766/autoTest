@@ -16,7 +16,8 @@ export type Candidate = {
   suggestion?: string
   typo?: { original: string; suggestion: string } | null
   evidence?: {
-    document?: { page: number; blockId?: string; quote: string }[]
+    /** 새 형식: role + blockId(검토 대상 블록이면 blockId, 참고 자료면 null). 예전 형식: page 만 있다 */
+    document?: { role?: string | null; page?: number | null; blockId?: string | null; quote: string }[]
     screens?: { kind: string; id: string; label?: string; quote: string }[]
     execution?: { runId?: string; caseId: string; quote: string }[]
     documents?: { role: string; quote: string }[]
@@ -49,6 +50,16 @@ export type Decision = {
 type Draft = { targets: string[]; quality: string; severity: string; note: string }
 
 const MAX_TARGETS = 10
+
+/** 문서 근거 표기. 역할·블록이 있으면 "사용자 매뉴얼 M-12"(참고 자료는 역할 이름만), 예전 형식(page)은 "PDF n페이지" */
+function documentLabel(item: { role?: string | null; page?: number | null; blockId?: string | null }): string {
+  if (item.role) {
+    const name = roleLabels[item.role] ?? item.role
+    return item.blockId ? `${name} ${item.blockId}` : name
+  }
+  if (item.page != null) return `PDF ${item.page}페이지`
+  return item.blockId ?? '문서'
+}
 
 /** 후보 한 건. 근거 2열(문서 ↔ 프로그램)과 판정 입력을 보여 준다. 예전 형식 후보는 이전 화면대로 보여 준다 */
 export function CandidateCard({ candidate, decision, onSave, onClear }: {
@@ -129,13 +140,13 @@ export function CandidateCard({ candidate, decision, onSave, onClear }: {
 
     {structured && !request && <>
       {/* 양쪽을 대조한 후보(프로그램 근거가 있거나 서로 다른 문서 인용이 있는 경우)에만 붙인다. 오탈자·누락 후보에는 맞지 않는다 */}
-      {(programCount > 0 || new Set(documentQuotes.map(item => item.role)).size >= 2) && <p className="manual-review-fixed">서로 다르게 기재·관찰된 내용입니다. 어느 쪽을 고칠지는 시험자가 판단합니다.</p>}
+      {(programCount > 0 || new Set([...documents.flatMap(item => item.role ? [item.role] : []), ...documentQuotes.map(item => item.role)]).size >= 2) && <p className="manual-review-fixed">서로 다르게 기재·관찰된 내용입니다. 어느 쪽을 고칠지는 시험자가 판단합니다.</p>}
       <div className="manual-review-evidence">
         <section aria-label="문서 근거">
           <h5>문서 근거</h5>
           {documents.length + documentQuotes.length === 0 && <p>문서 근거 없음</p>}
           <ul>
-            {documents.map((item, index) => <li key={`d${index}`}><strong>PDF {item.page}페이지</strong><blockquote>{item.quote}</blockquote></li>)}
+            {documents.map((item, index) => <li key={`d${index}`}><strong>{documentLabel(item)}</strong><blockquote>{item.quote}</blockquote></li>)}
             {documentQuotes.map((item, index) => <li key={`s${index}`}><strong>{roleLabels[item.role] ?? item.role}</strong><blockquote>{item.quote}</blockquote></li>)}
           </ul>
         </section>

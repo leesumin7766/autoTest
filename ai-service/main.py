@@ -43,7 +43,7 @@ class IntakeDocument(BaseModel):
     fileId: UUID
     role: Literal["AGREEMENT", "FUNCTION_LIST", "MANUAL"]
     originalFilename: str
-    format: Literal["PDF", "XLS", "XLSX", "HWP", "HWPX", "DOC", "DOCX"]
+    format: Literal["PDF", "XLS", "XLSX", "HWP", "HWPX", "DOC", "DOCX", "TXT"]
     storedPath: str
     extractedText: str
 

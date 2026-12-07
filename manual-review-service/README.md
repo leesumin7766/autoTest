@@ -1,30 +1,40 @@
 # manual-review-service
 
-제품 매뉴얼 PDF를 로컬에서 읽고 **오탈자와 지원 종료 소프트웨어 표기 후보**를 찾는 CPU 전용 내부 서비스입니다. PaddleOCR-VL 1.6, 로컬 Ollama의 Qwen, 프로그램 검증을 사용합니다.
+06 매뉴얼 검토의 내부 서비스입니다. 시험 세트의 **참고 자료**(6종 문서의 추출 글자)를 Claude에 함께 보내고, **검토 대상**(사용자 매뉴얼·제품설명서)의 문단 블록을 참고 자료와 프로그램에 비추어 **오탈자·참고 자료와 다른 내용·지원 종료 소프트웨어 표기 후보**를 찾습니다. 입력은 파일 형식(docx·pdf·txt·xlsx 등)과 관계없이 업로드 때 추출한 글자입니다. CPU 전용이며 Claude 호출은 `MANUAL_REVIEW_CLAUDE_MODE=real`일 때만 외부 API를 씁니다.
 
-모든 결과는 **확인 필요(NEEDS_REVIEW)** 후보입니다. 원문을 수정하거나 결함을 확정하지 않습니다. 프로그램 동작과 매뉴얼의 일치 여부, 기능 설명 누락은 검사하지 않습니다.
+모든 결과는 **확인 필요(NEEDS_REVIEW)** 후보입니다. 원문을 수정하거나 결함을 확정하지 않습니다. 결함 대상은 사용자 매뉴얼·제품설명서·프로그램뿐이며, 시험합의서·기능리스트 등 참고 자료는 고칠 대상이 아니므로 그 자체의 오탈자는 후보로 내지 않습니다. 프로그램 동작과 매뉴얼의 일치 여부(화면·실행)는 02 화면 수집과 05 시험 실행 근거가 있을 때만 검사합니다.
 
 ## 시스템에서의 역할
 
 ```text
-01 제품 매뉴얼 등록 → 06 매뉴얼 검토에서 명시적으로 시작
+01 자료 등록 (참고 자료 6종, 검토 대상 MANUAL·PRODUCT_DESCRIPTION) → 06 매뉴얼 검토에서 명시적으로 시작
     ↓
 test-management-service
-  소유권 확인 · 원본 조회 · 작업/입력 식별 정보 저장
+  소유권 확인 · 참고 자료 글자 조회 · 검토 대상 블록 나누기 · 작업/입력 지문 저장
     ↓ 내부 토큰 인증
 manual-review-service
-  PDF 추출 → 로컬 OCR → 오탈자/지원 종료 표기 검사
+  /eol/check: 글자 기반 지원 종료 검사 (코드만)
+  /defect-reviews/*: Claude 배치 검토 → 인용을 참고 자료·블록 글자에 대조
     ↓
 test-management-service
-  결과/이력 저장 → 06 화면에 후보 표시
+  결과/이력 저장 → 06 화면에 후보 표시 (근거: 문서 종류·blockId·인용)
 ```
 
 - 05 시험 실행, TC 생성, Jev 판정 없이 사용할 수 있습니다.
 - 작업과 결과는 TMS의 `manual_review_jobs` 테이블에 저장합니다. 이 서비스는 작업 DB를 만들지 않습니다.
-- TMS가 페이지 단위 내부 API(`manual-review-pages-v2`)를 호출하며, 진행률과 완료 페이지를 DB에 저장합니다. `/analyze`는 기존 호환용으로 유지합니다.
-- 입력 PDF와 중간 결과는 임시 디렉터리에서 처리하며 완료·중단 시 정리합니다.
+- 시험 세트 요약은 9단계에서 없앴습니다. 참고 자료는 요약하지 않고 Claude 요청의 system 블록에 원문 그대로 넣습니다.
 
-## 진행 현황·중단·이어하기
+## 06 검토 흐름 (글자 기반)
+
+1. TMS가 참고 자료 글자와 검토 대상 블록(`blockId` = `M-n` / `P-n`, 블록 규칙 `text-blocks-v1`)을 준비합니다.
+2. `EOL` 검사: `POST /eol/check`가 블록별 지원 종료 후보를 돌려줍니다. Claude를 부르지 않습니다.
+3. Claude 검사(`TYPO`, `DOC_CONTENT`, `DOC_REFERENCE`, `DOC_MENU`, `DOC_EXECUTION` 중 하나 이상): 참고 자료는 `references`로 system 블록에 모두 넣고, 검토 대상 블록은 40,000자 묶음으로 나눠 배치 요청을 보냅니다. 한 묶음에는 한 문서의 블록만 들어갑니다. 마지막 system 블록에만 1시간 캐시를 겁니다.
+4. 결과 검증: 참고 자료 인용(`blockId: null`)은 해당 역할의 참고 자료 글자에, 검토 대상 인용은 같은 `role`·`blockId` 블록 글자에 그대로 있어야 합니다. 아니면 버립니다. 검토 대상 블록 인용이 없는 후보는 미확인입니다. 참고 자료만 가리키는 `targets`는 지웁니다.
+5. 후보는 `NEEDS_REVIEW`로 TMS에 돌아갑니다.
+
+`/tasks/*`(페이지 단위 PDF 처리)와 `/analyze`는 06에서 더 이상 부르지 않습니다. 정리는 운영 확인 뒤 별도로 합니다. 요약 엔드포인트(`/summaries*`)는 삭제했습니다.
+
+## 페이지 OCR 경로의 진행·중단·이어하기 (06에서 쓰지 않음, 정리 예정)
 
 먼저 PDF 전체 페이지 수를 확인한 뒤 추출과 검사를 시작합니다. 06 화면에는 현재 페이지/전체 페이지(예: `3/81`), 완료·남은 페이지 수, 처리 단계, 누적 실행 시간을 표시합니다. 페이지 내부 처리 시간이 일정하지 않으므로 진행률은 완료 페이지 기준입니다.
 
@@ -34,7 +44,7 @@ test-management-service
 
 원본 fileId·SHA-256 또는 검사 코드·모델 설정·기준표의 지문이 변경되면 기존 결과와 혼합하지 않도록 이어하기를 거부합니다. 이때는 새 검토를 시작해야 합니다. V29 이전 작업에 페이지 체크포인트가 없다면 이어하기는 첫 페이지부터 처리합니다. 이미지 영역 경고만 남아 모든 페이지 처리가 끝난 `PARTIAL`은 이어하기 대상이 아닙니다.
 
-## 처리 방식
+## 페이지 OCR 경로의 처리 방식 (06에서 쓰지 않음, 정리 예정)
 
 1. PDF의 텍스트층을 페이지별로 추출합니다.
 2. 페이지에 문자·숫자가 20자 미만이면 CPU PaddleOCR-VL 1.6으로 읽습니다.
@@ -116,12 +126,31 @@ Compose가 요구하는 S3 인증 변수와 내부 토큰도 설정되어 있어
 | --- | --- | --- | --- |
 | GET | `/health` | 없음 | 프로세스 상태·모델 이름·장치 표시 |
 | GET | `/catalog` | 내부 토큰 | 현재 지원 종료 기준표 |
-| POST | `/analyze` | 내부 토큰 | PDF 분석 결과 반환 |
-| POST | `/tasks/{job}/{attempt}/prepare` | 내부 토큰 | PDF 등록·전체 페이지 수·검사 지문 반환 |
-| GET | `/tasks/{job}/{attempt}/progress` | 내부 토큰 | 현재 추출·검사 단계 조회 |
-| POST | `/tasks/{job}/{attempt}/pages/{page}` | 내부 토큰 | 지정 페이지 추출·검사 (`asOf` 요청) |
-| POST | `/tasks/{job}/{attempt}/cancel` | 내부 토큰 | 프로세스 종료 확인·임시 파일 정리 |
-| POST | `/tasks/{job}/{attempt}/close` | 내부 토큰 | 완료 세션 정리 |
+| POST | `/eol/check` | 내부 토큰 | 검토 대상 블록(`role`, `blockId`, `text`)의 지원 종료 후보 반환 (Claude 미사용) |
+| GET | `/defect-reviews/fingerprint` | 내부 토큰 | 검토 프롬프트 버전·기준·모델·모드 지문 |
+| POST | `/defect-reviews/batches` | 내부 토큰 | 참고 자료·검토 대상 블록을 Claude 배치로 제출 (`batchId` 반환) |
+| GET | `/defect-reviews/batches/{id}` | 내부 토큰 | 배치 진행 상태 |
+| POST | `/defect-reviews/batches/{id}/results` | 내부 토큰 | 배치 결과를 인용 검증 후 후보로 반환 (배치가 끝난 뒤에만) |
+| POST | `/analyze` | 내부 토큰 | 06에서 쓰지 않음(정리 예정). PDF 분석 결과 반환 |
+| POST | `/tasks/{job}/{attempt}/prepare` | 내부 토큰 | 06에서 쓰지 않음(정리 예정). PDF 등록·전체 페이지 수·검사 지문 반환 |
+| GET | `/tasks/{job}/{attempt}/progress` | 내부 토큰 | 06에서 쓰지 않음(정리 예정). 현재 추출·검사 단계 조회 |
+| POST | `/tasks/{job}/{attempt}/pages/{page}` | 내부 토큰 | 06에서 쓰지 않음(정리 예정). 지정 페이지 추출·검사 (`asOf` 요청) |
+| POST | `/tasks/{job}/{attempt}/cancel` | 내부 토큰 | 06에서 쓰지 않음(정리 예정). 프로세스 종료 확인·임시 파일 정리 |
+| POST | `/tasks/{job}/{attempt}/close` | 내부 토큰 | 06에서 쓰지 않음(정리 예정). 완료 세션 정리 |
+
+`POST /defect-reviews/batches` 요청 본문 (`defect-review-v4`):
+
+```json
+{ "jobId": "uuid", "attempt": 1, "checks": ["TYPO", "DOC_CONTENT", "DOC_REFERENCE"],
+  "references": [{ "role": "MANUAL", "filename": "manual.docx", "text": "…추출 글자 전체…" }],
+  "targets": [{ "role": "MANUAL", "filename": "manual.docx",
+                "blocks": [{ "blockId": "M-1", "text": "…" }] }],
+  "context": { "screens": null, "execution": null, "previousDecisions": [] } }
+```
+
+`checks`는 `TYPO`, `EOL`, `DOC_CONTENT`, `DOC_REFERENCE`, `DOC_MENU`, `DOC_EXECUTION`만 받습니다. `DOC_DOC`는 없어졌습니다(422). `references`는 최대 6개(역할 중복 불가), `targets`는 `MANUAL`·`PRODUCT_DESCRIPTION` 중 1~2개입니다. 참고 자료와 맥락의 합계가 600,000자를 넘으면 413 `INPUT_TOO_LARGE`입니다. 자르지 않습니다.
+
+후보의 문서 근거는 `evidence.document`에 `{role, blockId, quote}`로 옵니다. 참고 자료 인용은 `blockId`가 `null`입니다. 후보의 `location`은 첫 검토 대상 블록 `{role, blockId}`입니다. `/eol/check` 후보도 같은 `location`을 씁니다.
 
 인증 헤더는 `X-Internal-Token`입니다. `/health`의 `UP`은 프로세스 응답 확인이며, OCR 추론과 Ollama 연결의 성공을 보장하지 않습니다.
 
