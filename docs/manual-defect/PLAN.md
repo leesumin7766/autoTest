@@ -68,3 +68,8 @@ README·`docs/MANUAL_REVIEW.md`·AGENT.md의 "외부 LLM 미사용", "manual-rev
 - auth-service(`server-four-character`)·api-gateway(`authverify`)·ai-service(`main-1e8eff0d`)는 실행 중 이미지 유지.
 - 확인: https://localhost:18443 과 https://210.96.71.206:18443 200, 새 화면 번들(시험 세트 요약·06 판정 문구·로그인) 제공, TMS healthy, 로그인 화면 표시. 로그인 후 화면은 사용자 계정으로 확인 필요.
 - 롤백: caddy → `autotest-web:main-pc-session`, TMS → `autotest-test-management-service:busy-details-20261130`, manual-review-service 중지.
+
+**2026-12-07 3차 — Claude 실제 호출 모드**
+- 운영 env 파일(`.runtime/dev-document-publish/.runtime/authverify.env`, git 제외)에 `CLAUDE_API_KEY`, `MANUAL_REVIEW_CLAUDE_MODE=real` 추가(변경 전 사본 `authverify.env.before-claude-20261207`). manual-review-service 재시작.
+- 운영 컨테이너에서 합성 문장 1건 구조화 호출 성공(`claude-opus-5-5`, 입력 274·출력 14 토큰). 이전 401 은 키 활성화 전 확인으로 보인다.
+- mock 으로 만든 요약·검토 결과는 지문(mode)이 달라 "다시 만들기 필요"로 표시된다.
