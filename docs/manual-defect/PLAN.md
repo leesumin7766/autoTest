@@ -74,3 +74,11 @@ README·`docs/MANUAL_REVIEW.md`·AGENT.md의 "외부 LLM 미사용", "manual-rev
 - 운영 env 파일(`.runtime/dev-document-publish/.runtime/authverify.env`, git 제외)에 `CLAUDE_API_KEY`, `MANUAL_REVIEW_CLAUDE_MODE=real` 추가(변경 전 사본 `authverify.env.before-claude-20261207`). manual-review-service 재시작.
 - 운영 컨테이너에서 합성 문장 1건 구조화 호출 성공(`claude-opus-5-5`, 입력 274·출력 14 토큰). 이전 401 은 키 활성화 전 확인으로 보인다.
 - mock 으로 만든 요약·검토 결과는 지문(mode)이 달라 "다시 만들기 필요"로 표시된다.
+
+### 4차 배포 — 8단계(1-2-6 경로), 2026-12-07
+
+- 커밋 `5648055a`. 재빌드: 화면 `autotest-web:stage8-20261207`, TMS `autotest-test-management-service:stage8-20261207`, 매뉴얼 검토 `autotest-manual-review:stage8-20261207`. DB 변경 없음.
+- 배포 전 DB 백업: `backups/prodverify-before-stage8-20261207-145102.dump`. 진행 중인 검토·요약·수집·메뉴 생성 작업 없음을 확인하고 반영.
+- 되돌리기: `.runtime/manual-defect.compose.yml.before-stage8`(이전 태그 `manual-defect-20261207`, TMS `manual-defect-20261207-2`)로 바꿔 같은 명령으로 다시 띄운다.
+- 같은 날 운영 설정 보강: `authverify.env`에 `TYPESAFE_API_KEY` 추가(Jev, 백업 `authverify.env.before-typesafe-20261207`). ai-service 의 `OLLAMA_BASE_URL`을 `http://host.docker.internal:21434`로(운영 스택에 Ollama 가 없어 기존 `autotest-ollama-1` 사용 — 이 컨테이너를 지우면 05 실행이 멈춘다).
+- 확인: TMS·매뉴얼 검토 healthy, https 200, 새 화면 묶음에 06 준비 상태 문구 포함, `defect-review-v3`, Claude real 모드, ai-service 실행 기능 `judgeConfigured`·`plannerAvailable` true.
