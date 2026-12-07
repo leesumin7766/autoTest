@@ -1,5 +1,6 @@
 import { apiFetch as fetch } from './apiFetch'
 import { ExecutorStatus } from './ExecutorStatus'
+import { Wordmark } from './Wordmark'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SavedWorkspaces, type SavedWorkspace } from './SavedWorkspaces'
 import './App.css'
@@ -119,12 +120,12 @@ const hubLink=((): HubLink|null=>{
   }catch{return null}
 })()
 
-function App() {
+// 회원은 로그인 세션에서 온다. 허브 링크의 회원이 로그인한 회원과 같을 때만 그 작업을 연다.
+function App({ memberId, sessionControls }: { memberId: string; sessionControls: import('react').ReactNode }) {
   const [page, setPage] = useState('documents')
   const [visited, setVisited] = useState<Set<string>>(() => new Set(['documents']))
   const navigate = (next: string) => { setPage(next); setVisited(current => new Set([...current, next])) }
   const [productId, setProductId] = useState('1')
-  const [memberId, setMemberId] = useState(()=>{if(hubLink)return hubLink.member;try{const saved=localStorage.getItem('autotest:last-member:v1');return saved&&/^[1-9]\d*$/.test(saved)?saved:'1'}catch{return '1'}})
   const [submissionId, setSubmissionId] = useState('')
   const [lookupId,setLookupId]=useState('')
   const [workspace,setWorkspace]=useState<SavedWorkspace|null>(null)
@@ -231,7 +232,7 @@ function App() {
 
   const uploadRoles = async (selectedRoles: Role[]) => {
     if (!productId.trim() || !memberId.trim() || !workspaceName.trim()) {
-      setNotice('시험 작업 이름과 제품 ID·회원 ID를 입력해 주세요.')
+      setNotice('시험 작업 이름과 제품 ID를 입력해 주세요.')
       return
     }
     setBusy(true)
@@ -322,7 +323,6 @@ function App() {
 
   // Remember only the ID locally; documents, artifacts and names remain server-side.
   useEffect(()=>{
-    try{if(/^[1-9]\d*$/.test(memberId))localStorage.setItem('autotest:last-member:v1',memberId)}catch{ /* Optional convenience, not authentication. */ }
     restoreRequest.current?.abort();setSubmissionId('');setLookupId('');setWorkspace(null);setWorkspaceName('새 시험 작업')
     setDocuments({});setStates({});setErrors({});setFiles({});setUnresolvedFiles([]);setGeneratedTc(null);setNotice('')
     setAiDelivery({status:'NOT_READY',attempts:0,lastError:null,deliveredAt:null,updatedAt:null,retryable:false,preflight:null})
@@ -443,12 +443,10 @@ function App() {
   return (
     <div className="workspace">
       <header className="topbar">
-        <a className="wordmark" href="/" aria-label="AutoTest 홈">
-          <span className="wordmark-mark">A</span>
-          <span>autotest<span className="wordmark-dot">.</span></span>
-        </a>
+        <Wordmark />
         <ExecutorStatus memberId={memberId} />
         <span className="system-state"><span /> {validationLabel}</span>
+        {sessionControls}
       </header>
 
       <div className="app-shell">
@@ -468,10 +466,6 @@ function App() {
         <label>
           <span>제품 ID</span>
           <input value={productId} onChange={(event) => setProductId(event.target.value)} inputMode="numeric" />
-        </label>
-        <label>
-          <span>회원 ID</span>
-          <input value={memberId} onChange={(event) => setMemberId(event.target.value)} inputMode="numeric" />
         </label>
         <div className="set-lookup"><label><span>문서 세트 ID</span><input value={lookupId} onChange={event=>setLookupId(event.target.value)} placeholder="작업 ID로 직접 불러오기" /></label><button className="quiet-button" type="button" disabled={busy||!lookupId.trim()} onClick={()=>void restoreWorkspace(lookupId.trim()).catch(()=>{})}>세트 조회</button></div>
       </section>

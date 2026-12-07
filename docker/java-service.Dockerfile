@@ -23,6 +23,7 @@ RUN --mount=type=cache,target=/root/.gradle \
 FROM eclipse-temurin:21-jre-alpine
 RUN addgroup -S app && adduser -S -G app -u 10001 app
 WORKDIR /app
+RUN mkdir -p /app/.runtime/playwright && chown app:app /app/.runtime/playwright
 COPY --from=build /app.jar app.jar
 # 로그인 정보 암호화 키 폴더(test-management-service 의 playwright_credentials 볼륨). 새 볼륨은 이 소유자를 물려받는다
 RUN mkdir -p /app/.runtime/playwright && chown -R app:app /app/.runtime

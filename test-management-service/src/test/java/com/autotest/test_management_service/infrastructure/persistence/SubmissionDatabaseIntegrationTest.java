@@ -139,7 +139,7 @@ class SubmissionDatabaseIntegrationTest {
         assertNotNull(extractedText);
         assertEquals(true, extractedText.contains("Known spreadsheet body"));
 
-        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id))
+        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id).header("X-Member-Id", "1"))
                         .andExpect(status().isOk())
                         .andReturn().getResponse().getContentAsString());
         assertEquals(id.toString(), getBody.get("submissionId").asText());
@@ -164,7 +164,7 @@ class SubmissionDatabaseIntegrationTest {
         assertEquals("", jdbcTemplate.queryForObject(
             "SELECT extracted_text FROM submission_files WHERE submission_id = ?", String.class, id));
 
-        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id))
+        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id).header("X-Member-Id", "1"))
                         .andExpect(status().isOk())
                         .andReturn().getResponse().getContentAsString());
         assertEquals("FAILED", getBody.get("status").asText());
@@ -193,7 +193,7 @@ class SubmissionDatabaseIntegrationTest {
         assertEquals("PARSED", jdbcTemplate.queryForObject(
             "SELECT status FROM submissions WHERE submission_id = ?", String.class, id));
 
-        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id))
+        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id).header("X-Member-Id", "1"))
             .andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString());
         assertEquals(3, getBody.get("documents").size());
