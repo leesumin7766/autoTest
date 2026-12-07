@@ -256,6 +256,42 @@ class GroundingTest(unittest.TestCase):
 
 
 
+# 02 수집만 있고 03 승인 메뉴가 없는 맥락: 메뉴 위치(nodes·rows)는 비고, 수집 페이지(pages)만 화면 근거다
+NO_MENU_CONTEXT = {
+    'summary': {'summaryId': 'sum-1', 'output': {'product': None}},
+    'screens': {'menuJobId': None, 'menuRevision': None, 'crawlJobId': 'crawl-1', 'nodes': [],
+                'pages': [{'id': 'page:1', 'url': 'https://example.test/login', 'title': '로그인 화면',
+                           'text': '아이디 비밀번호 로그인'}],
+                'rows': []},
+}
+
+
+class PageOnlyScreensTest(unittest.TestCase):
+    def test_screens_without_a_menu_are_valid_and_menu_fields_are_optional(self):
+        request = app.DefectReviewRequest.model_validate(body(checks=('DOC_MENU',), context=NO_MENU_CONTEXT))
+        self.assertIsNone(request.context.screens.menuJobId)
+        self.assertIsNone(request.context.screens.menuRevision)
+        self.assertEqual([], request.context.screens.rows)
+
+    def test_page_only_screen_evidence_is_kept_for_a_screen_criterion(self):
+        raw = candidate(criterionId='D-CON-01', screenEvidence=[{'kind': 'PAGE', 'id': 'page:1', 'quote': '로그인 화면'}])
+        candidates, unverified = verify([raw], checks=('DOC_MENU',), context=NO_MENU_CONTEXT)
+        self.assertEqual([], unverified)
+        self.assertEqual([{'kind': 'PAGE', 'id': 'page:1', 'label': '로그인 화면', 'quote': '로그인 화면'}],
+                         candidates[0]['evidence']['screens'])
+
+    def test_document_only_candidate_without_a_menu_keeps_its_page_evidence(self):
+        candidates, unverified = verify([candidate()], checks=('DOC_CONTENT',), context=NO_MENU_CONTEXT)
+        self.assertEqual([], unverified)
+        self.assertEqual(2, candidates[0]['page'])
+        self.assertEqual([], candidates[0]['evidence']['screens'])
+
+    def test_prompt_tells_the_model_to_use_pages_only_when_the_menu_is_missing(self):
+        self.assertIn('screens.nodes 와 rows 가 비어 있으면 메뉴 위치 정보 없이 수집 페이지만 있는 것이다', dr.INSTRUCTIONS)
+        self.assertIn('메뉴 위치를 추정하지 않는다', dr.INSTRUCTIONS)
+        self.assertEqual('defect-review-v3', dr.DEFECT_PROMPT_VERSION)
+
+
 class MockOutputTest(unittest.TestCase):
     def test_mock_candidate_passes_the_same_verification(self):
         data = dr._mock_output(PAGES[:1])
@@ -302,7 +338,7 @@ class ResultsTest(unittest.TestCase):
     def test_fingerprint_names_prompt_criteria_model_and_mode(self):
         with patch('claude_client.current_mode', return_value='real'):
             value = dr.fingerprint()
-        self.assertTrue(value.startswith('defect-review-v2|criteria:'))
+        self.assertTrue(value.startswith('defect-review-v3|criteria:'))
         self.assertTrue(value.endswith('|mode:real'))
 
 
@@ -379,7 +415,7 @@ class DefectApiTest(unittest.TestCase):
     def test_fingerprint_endpoint(self):
         response = self.client.get('/defect-reviews/fingerprint', headers=self.headers)
         self.assertEqual(200, response.status_code)
-        self.assertIn('defect-review-v2|criteria:', response.json()['fingerprint'])
+        self.assertIn('defect-review-v3|criteria:', response.json()['fingerprint'])
 
     def test_mock_flow_submit_status_results(self):
         payload = body(checks=('TYPO', 'DOC_DOC'))

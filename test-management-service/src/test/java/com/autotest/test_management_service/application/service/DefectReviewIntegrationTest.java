@@ -7,6 +7,7 @@ import com.autotest.test_management_service.exception.TestManagementErrorCode;
 import com.fasterxml.jackson.databind.*;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayInputStream;
+import java.time.Duration;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -41,6 +42,11 @@ class DefectReviewIntegrationTest {
     static volatile int chunkCount=1;              // 제출 응답의 묶음 수
     static volatile String resultFingerprint=FINGERPRINT;
     static volatile String lastSubmit="";          // 마지막 배치 제출 본문(맥락 확인용)
+    static volatile boolean summaryFails=false;    // 요약 호출을 실패로 답한다
+    static volatile long summaryDelayMs=0;         // 요약 호출 응답을 늦춘다(요약 대기 확인용)
+    static final String SUMMARY_OUTPUT="{\"product\":null,\"documents\":[],\"environment\":[],\"features\":[],\"terminology\":[],\"scope\":{\"included\":[],\"excluded\":[]},"
+        +"\"crossDocumentDifferences\":[{\"topic\":\"버전\",\"statements\":[{\"role\":\"MANUAL\",\"quote\":\"v1\"},{\"role\":\"FUNCTION_LIST\",\"quote\":\"v2\"}],\"note\":\"버전 표기 불일치\"}],"
+        +"\"requests\":[{\"item\":\"서버 주소\",\"reason\":\"자료에 없음\"}],\"uncertainties\":[]}";
     static {
         try {
             processor=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
@@ -50,7 +56,13 @@ class DefectReviewIntegrationTest {
                 byte[] request=exchange.getRequestBody().readAllBytes();
                 assertEquals("test-token",exchange.getRequestHeaders().getFirst("X-Internal-Token"));
                 String body="{}";
-                if(path.endsWith("/summaries/fingerprint")) body="{\"fingerprint\":\""+FINGERPRINT+"\"}";
+                int status=200;
+                if(path.equals("/summaries")&&"POST".equals(method)){
+                    if(summaryDelayMs>0){try{Thread.sleep(summaryDelayMs);}catch(InterruptedException ignored){Thread.currentThread().interrupt();}}
+                    if(summaryFails){status=500;body="{\"detail\":\"SUMMARY_FAILED\"}";}
+                    else body="{\"fingerprint\":\""+FINGERPRINT+"\",\"model\":\"claude-test\",\"summary\":"+SUMMARY_OUTPUT+",\"verification\":{},\"usage\":{}}";
+                }
+                else if(path.endsWith("/summaries/fingerprint")) body="{\"fingerprint\":\""+FINGERPRINT+"\"}";
                 else if(path.endsWith("/prepare")) body="{\"totalPages\":2,\"processorVersion\":\"fixture-v2\",\"extractorVersion\":\""+EXTRACTOR+"\"}";
                 else if(path.endsWith("/close")) body="{\"stopped\":true}";
                 else if(path.equals("/defect-reviews/batches")&&"POST".equals(method)){
@@ -78,7 +90,7 @@ class DefectReviewIntegrationTest {
                         +"\"catalogVersion\":\"fixture-v1\",\"catalogProducts\":[],\"warnings\":[],\"candidates\":[],\"extraction\":"+extraction+"}";
                 }
                 byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
-                try{exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);}
+                try{exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(status,bytes.length);exchange.getResponseBody().write(bytes);}
                 catch(java.io.IOException ignored){}finally{exchange.close();}
             });
             processor.start();
@@ -92,6 +104,9 @@ class DefectReviewIntegrationTest {
         });
     }
     @AfterAll static void close(){processor.stop(0);threads.shutdownNow();}
+    /** 요약 대기 확인 간격을 짧게 한다. 테스트가 끝나면 원래 값으로 돌린다 */
+    @BeforeEach void fastSummaryPolling(){ManualReviewService.SUMMARY_POLL=Duration.ofMillis(50);}
+    @AfterEach void restoreSummaryPolling(){ManualReviewService.SUMMARY_POLL=Duration.ofSeconds(10);ManualReviewService.SUMMARY_LIMIT=Duration.ofMinutes(60);summaryFails=false;summaryDelayMs=0;}
     @Autowired JdbcTemplate jdbc;
     @Autowired ManualReviewService service;
     @Autowired SubmissionPersistenceService persistence;
@@ -106,16 +121,14 @@ class DefectReviewIntegrationTest {
         jdbc.update("INSERT INTO submissions(submission_id,member_id,product_id,status,uploaded_at) VALUES(?,?,1,'PARSED',now())",submission,member);
         jdbc.update("INSERT INTO submission_files(file_id,submission_id,role,file_type,file_format,original_filename,mime_type,stored_path,extracted_text,status,uploaded_at) VALUES(?,?,'MANUAL','PDF','PDF','fixture.pdf','application/pdf','local:fixture','fixture source','PARSED',now())",file,submission);
         when(storage.load(any())).thenAnswer(call->new ByteArrayInputStream(fixture.getBytes(StandardCharsets.US_ASCII)));
-        pageBodies.clear();submits.set(0);batchEnded=false;resultFailure=false;chunkCount=1;resultFingerprint=FINGERPRINT;
+        pageBodies.clear();submits.set(0);batchEnded=false;resultFailure=false;chunkCount=1;resultFingerprint=FINGERPRINT;summaryFails=false;summaryDelayMs=0;
         return submission;
     }
     /** 요약 행을 직접 넣는다. 지문은 검토 서비스 지문으로 계산한 입력 지문이라 fingerprint 를 바꾸면 stale 이 된다 */
     private void summary(UUID submission,long member,String fingerprint){
         jdbc.update("INSERT INTO test_set_summaries(summary_id,submission_id,member_id,input_digest,status,output,fingerprint,finished_at) VALUES(?,?,?,?,'COMPLETED',?::jsonb,?,now())",
             UUID.randomUUID(),submission,member,TestSetSummaryService.digest(persistence.findDocumentsBySubmissionId(SubmissionId.of(submission)),fingerprint),
-            "{\"product\":null,\"documents\":[],\"environment\":[],\"features\":[],\"terminology\":[],\"scope\":{\"included\":[],\"excluded\":[]},"
-            +"\"crossDocumentDifferences\":[{\"topic\":\"버전\",\"statements\":[{\"role\":\"MANUAL\",\"quote\":\"v1\"},{\"role\":\"FUNCTION_LIST\",\"quote\":\"v2\"}],\"note\":\"버전 표기 불일치\"}],"
-            +"\"requests\":[{\"item\":\"서버 주소\",\"reason\":\"자료에 없음\"}],\"uncertainties\":[]}",
+            SUMMARY_OUTPUT,
             fingerprint);
     }
     private JsonNode job(UUID submission,long member,UUID job){return service.get(submission,member,job).path("job");}
@@ -132,18 +145,70 @@ class DefectReviewIntegrationTest {
         jdbc.update("DELETE FROM manual_review_pages WHERE job_id IN (SELECT job_id FROM manual_review_jobs WHERE submission_id=?)",submission);
         jdbc.update("DELETE FROM manual_review_jobs WHERE submission_id=?",submission);
         jdbc.update("DELETE FROM test_set_summaries WHERE submission_id=?",submission);
+        jdbc.update("DELETE FROM functional_menu_jobs WHERE submission_id=?",submission);
+        jdbc.update("DELETE FROM submission_ai_deliveries WHERE submission_id=?",submission);
+        jdbc.update("DELETE FROM playwright_crawl_pages WHERE job_id IN (SELECT job_id FROM playwright_crawl_jobs WHERE submission_id=?)",submission);
+        jdbc.update("DELETE FROM playwright_crawl_jobs WHERE submission_id=?",submission);
         jdbc.update("DELETE FROM document_page_extractions WHERE sha256=?",digest);
         jdbc.update("DELETE FROM submission_files WHERE submission_id=?",submission);
         jdbc.update("DELETE FROM submissions WHERE submission_id=?",submission);
     }
-    @Test void startNeedsAFreshSummary()throws Exception{
-        var digest=sha("%PDF-defect-summary");var submission=submission(98501,"%PDF-defect-summary");
+    /** 요약이 없어도 시작은 막히지 않는다. 요약을 만들고, 작업은 요약을 기다렸다가 summaryId 를 options 에 남기고 끝난다 */
+    @Test void missingSummaryIsCreatedAndTheJobWaitsForIt()throws Exception{
+        var digest=sha("%PDF-defect-summary");var submission=submission(98501,"%PDF-defect-summary");UUID job=null;
         try{
-            var missing=assertThrows(CommonException.class,()->service.start(submission,98501,List.of("TYPO"),null,null));
-            assertEquals(TestManagementErrorCode.TEST_SET_SUMMARY_REQUIRED,missing.getErrorCode());
-            summary(submission,98501,"fp-old");
-            var stale=assertThrows(CommonException.class,()->service.start(submission,98501,List.of("TYPO"),null,null));
-            assertEquals(TestManagementErrorCode.TEST_SET_SUMMARY_REQUIRED,stale.getErrorCode());
+            summaryDelayMs=300;batchEnded=true;
+            job=UUID.fromString(service.start(submission,98501,List.of("TYPO"),null,null).path("job").path("jobId").asText());
+            var done=awaitDone(submission,98501,job);
+            assertEquals("COMPLETED",done.path("status").asText());
+            var summary=jdbc.queryForObject("SELECT summary_id::text FROM test_set_summaries WHERE submission_id=? AND status='COMPLETED'",String.class,submission);
+            assertEquals(summary,jdbc.queryForObject("SELECT options->>'summaryId' FROM manual_review_jobs WHERE job_id=?",String.class,job));
+            assertNull(jdbc.queryForObject("SELECT options->>'summaryPending' FROM manual_review_jobs WHERE job_id=?",String.class,job));
+            assertEquals(summary,mapper.readTree(lastSubmit).path("context").path("summary").path("summaryId").asText());
+        }finally{summaryDelayMs=0;batchEnded=false;cleanup(submission,digest);}
+    }
+
+    /** 요약을 기다리는 중에도 일시정지가 먹고, 이어하기는 저장된 요약을 기다리지 않고 계속한다 */
+    @Test void summaryWaitRespectsPauseAndResumes()throws Exception{
+        var digest=sha("%PDF-defect-summary-pause");var submission=submission(98509,"%PDF-defect-summary-pause");UUID job=null;
+        try{
+            summaryDelayMs=3000;batchEnded=true;
+            job=UUID.fromString(service.start(submission,98509,List.of("TYPO"),null,null).path("job").path("jobId").asText());
+            final UUID started=job;
+            await(()->"SUMMARY_WAITING".equals(job(submission,98509,started).path("progress").path("stage").asText()));
+            service.pause(submission,98509,job);
+            await(()->"PAUSED".equals(job(submission,98509,started).path("status").asText()));
+            assertEquals(0,submits.get(),"no Claude batch while the summary is pending");
+            service.resume(submission,98509,job);
+            var done=awaitDone(submission,98509,job);
+            assertEquals("COMPLETED",done.path("status").asText());
+            assertEquals(1,submits.get());
+        }finally{summaryDelayMs=0;batchEnded=false;cleanup(submission,digest);}
+    }
+
+    /** 요약이 실패하면 검토 작업도 TEST_SET_SUMMARY_FAILED 로 끝난다 */
+    @Test void failedSummaryFailsTheReviewJob()throws Exception{
+        var digest=sha("%PDF-defect-summary-failed");var submission=submission(98510,"%PDF-defect-summary-failed");UUID job=null;
+        try{
+            summaryFails=true;
+            job=UUID.fromString(service.start(submission,98510,List.of("TYPO"),null,null).path("job").path("jobId").asText());
+            var done=awaitDone(submission,98510,job);
+            assertEquals("FAILED",done.path("status").asText());
+            assertEquals("TEST_SET_SUMMARY_FAILED",done.path("errorCode").asText());
+            assertEquals(0,submits.get());
+        }finally{summaryFails=false;cleanup(submission,digest);}
+    }
+
+    /** EOL 만 고르면 요약을 확인하지도 만들지도 않고 끝까지 진행한다 */
+    @Test void eolOnlyReviewNeverTouchesTheSummary()throws Exception{
+        var digest=sha("%PDF-defect-eol-only");var submission=submission(98511,"%PDF-defect-eol-only");UUID job=null;
+        try{
+            job=UUID.fromString(service.start(submission,98511,List.of("EOL"),null,null).path("job").path("jobId").asText());
+            var done=awaitDone(submission,98511,job);
+            assertEquals("COMPLETED",done.path("status").asText());
+            assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM test_set_summaries WHERE submission_id=?",Integer.class,submission));
+            assertNull(jdbc.queryForObject("SELECT options->>'summaryId' FROM manual_review_jobs WHERE job_id=?",String.class,job));
+            assertEquals(0,submits.get());
         }finally{cleanup(submission,digest);}
     }
 
@@ -151,8 +216,8 @@ class DefectReviewIntegrationTest {
         var digest=sha("%PDF-defect-inputs");var submission=submission(98502,"%PDF-defect-inputs");
         try{
             summary(submission,98502,FINGERPRINT);
-            var menu=assertThrows(CommonException.class,()->service.start(submission,98502,List.of("DOC_MENU"),null,null));
-            assertEquals(TestManagementErrorCode.DEFECT_REVIEW_MENU_NOT_APPROVED,menu.getErrorCode());
+            var crawl=assertThrows(CommonException.class,()->service.start(submission,98502,List.of("DOC_MENU"),null,null));
+            assertEquals(TestManagementErrorCode.DEFECT_REVIEW_CRAWL_REQUIRED,crawl.getErrorCode());
             var execution=assertThrows(CommonException.class,()->service.start(submission,98502,List.of("DOC_EXECUTION"),null,null));
             assertEquals(TestManagementErrorCode.EXECUTION_NOT_AVAILABLE,execution.getErrorCode());
             var unknown=assertThrows(CommonException.class,()->service.start(submission,98502,List.of("NOPE"),null,null));
@@ -301,6 +366,72 @@ class DefectReviewIntegrationTest {
             assertEquals("CONFIRMED",done.path("output").path("candidates").get(0).path("previousDecision").path("decision").asText());
             assertFalse(done.path("output").path("options").has("previousDecisions"));
         }finally{batchEnded=false;cleanup(submission,digest);cleanup(other,digest);}
+    }
+
+    /** 02 수집 작업(완료, 수집 페이지 1건)을 넣고 작업 id 를 돌려준다 */
+    private UUID crawl(UUID submission,long member)throws Exception{
+        var crawl=UUID.randomUUID();
+        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,execution_mode,purpose,page_count) VALUES(?,?,?,'COMPLETED','{\"targetUrl\":\"https://example.test\"}'::jsonb,'test','LOCAL','CRAWL',1)",
+            crawl,submission,member);
+        jdbc.update("INSERT INTO playwright_crawl_pages(job_id,page_index,url,title,body_text,elements,links,screenshot) VALUES(?,0,'https://example.test/login','로그인 화면','아이디 비밀번호 로그인','[]'::jsonb,'[]'::jsonb,?)",
+            crawl,new byte[]{1});
+        return crawl;
+    }
+    /** 같은 수집을 쓰는 승인 메뉴(행 1건). 문서 지문은 현재 문서와 같다 */
+    private UUID approvedMenu(UUID submission,long member,UUID crawl)throws Exception{
+        var menu=UUID.randomUUID();
+        var digest=DocumentDigest.of(persistence.deliveryDocuments(persistence.findDocumentsBySubmissionId(SubmissionId.of(submission))));
+        jdbc.update("INSERT INTO functional_menu_jobs(job_id,submission_id,member_id,crawl_job_id,document_digest,product_name,rules_version,status,generation_mode,revision,snapshot,output) VALUES(?,?,?,?,?,'검증용 제품','functional-v1','APPROVED','REAL',1,'{\"warnings\":[],\"evidence\":[]}'::jsonb,?::jsonb)",
+            menu,submission,member,crawl,digest,"{\"rows\":[{\"rowId\":\"r1\",\"functionName\":\"로그인\",\"location\":\"설정\",\"matchedMenuKeys\":[]}]}");
+        return menu;
+    }
+    /** 03 메뉴 없이 02 수집만 있으면 DOC_MENU 가 시작되고, 맥락 screens 는 수집 페이지만 가진다(메뉴 위치 없음) */
+    @Test void documentToScreenWorksFromTheCrawlAlone()throws Exception{
+        var digest=sha("%PDF-defect-crawl-only");var submission=submission(98512,"%PDF-defect-crawl-only");UUID job=null;
+        try{
+            summary(submission,98512,FINGERPRINT);
+            var crawl=crawl(submission,98512);batchEnded=true;
+            job=UUID.fromString(service.start(submission,98512,List.of("DOC_MENU"),null,null).path("job").path("jobId").asText());
+            assertEquals("COMPLETED",awaitDone(submission,98512,job).path("status").asText());
+            assertEquals(crawl.toString(),jdbc.queryForObject("SELECT options->>'crawlJobId' FROM manual_review_jobs WHERE job_id=?",String.class,job));
+            assertNull(jdbc.queryForObject("SELECT options->>'menuJobId' FROM manual_review_jobs WHERE job_id=?",String.class,job));
+            var screens=mapper.readTree(lastSubmit).path("context").path("screens");
+            assertEquals(crawl.toString(),screens.path("crawlJobId").asText());
+            assertTrue(screens.path("menuJobId").isNull());
+            assertEquals(0,screens.path("nodes").size());
+            assertEquals(0,screens.path("rows").size());
+            assertEquals("page:0",screens.path("pages").get(0).path("id").asText());
+            assertEquals("로그인 화면",screens.path("pages").get(0).path("title").asText());
+        }finally{batchEnded=false;cleanup(submission,digest);}
+    }
+
+    /** 승인 메뉴는 같은 수집일 때만 붙는다. 수집이 바뀌었으면 조용히 빠지고, 고른 메뉴가 안 맞으면 막는다 */
+    @Test void menuIsAttachedOnlyWhenItUsesTheSelectedCrawl()throws Exception{
+        var digest=sha("%PDF-defect-menu-crawl");var submission=submission(98513,"%PDF-defect-menu-crawl");
+        try{
+            // 메뉴 상태 조회는 문서 세트의 사전 검증 기록도 확인한다. 기능리스트와 DELIVERED 검증을 갖춘다
+            jdbc.update("INSERT INTO submission_files(file_id,submission_id,role,file_type,file_format,original_filename,mime_type,stored_path,extracted_text,status,uploaded_at) VALUES(?,?,'FUNCTION_LIST','PDF','PDF','list.pdf','application/pdf','local:list','function list text','PARSED',now())",UUID.randomUUID(),submission);
+            jdbc.update("INSERT INTO submission_ai_deliveries(submission_id,status,attempt_count,preflight_result,verified_document_digest,updated_at) VALUES(?,'DELIVERED',1,'{\"decision\":\"READY\",\"warnings\":[]}'::jsonb,?,now())",
+                submission,DocumentDigest.of(persistence.deliveryDocuments(persistence.findDocumentsBySubmissionId(SubmissionId.of(submission)))));
+            summary(submission,98513,FINGERPRINT);batchEnded=true;
+            var first=crawl(submission,98513);var menu=approvedMenu(submission,98513,first);
+            UUID job=UUID.fromString(service.start(submission,98513,List.of("DOC_MENU"),null,null).path("job").path("jobId").asText());
+            assertEquals("COMPLETED",awaitDone(submission,98513,job).path("status").asText());
+            assertEquals(menu.toString(),jdbc.queryForObject("SELECT options->>'menuJobId' FROM manual_review_jobs WHERE job_id=?",String.class,job));
+            assertEquals(menu.toString(),mapper.readTree(lastSubmit).path("context").path("screens").path("menuJobId").asText());
+
+            // 더 최근의 수집이 생기면 최신 수집을 쓰고, 이 메뉴는 다른 수집의 것이므로 조용히 뺀다
+            var second=crawl(submission,98513);
+            UUID later=UUID.fromString(service.start(submission,98513,List.of("DOC_MENU"),null,null).path("job").path("jobId").asText());
+            assertEquals("COMPLETED",awaitDone(submission,98513,later).path("status").asText());
+            assertEquals(second.toString(),jdbc.queryForObject("SELECT options->>'crawlJobId' FROM manual_review_jobs WHERE job_id=?",String.class,later));
+            assertNull(jdbc.queryForObject("SELECT options->>'menuJobId' FROM manual_review_jobs WHERE job_id=?",String.class,later));
+            assertTrue(mapper.readTree(lastSubmit).path("context").path("screens").path("menuJobId").isNull());
+
+            // 메뉴를 직접 골랐는데 수집이 다르면 명시 선택은 존중해 막는다
+            var explicit=assertThrows(CommonException.class,()->service.start(submission,98513,List.of("DOC_MENU"),menu,null));
+            assertEquals(TestManagementErrorCode.DEFECT_REVIEW_MENU_NOT_APPROVED,explicit.getErrorCode());
+        }finally{batchEnded=false;cleanup(submission,digest);}
     }
 
     /** 맥락 테스트용: TYPO 만 검사하는 작업을 끝까지 돌리고 작업 id 를 돌려준다 */

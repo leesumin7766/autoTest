@@ -20,14 +20,17 @@ type Review = { jobId: string; manualFileId: string; filename: string; status: s
 type View = { job: Review | null; history: Review[]; activeElsewhere?: ActiveJob | null }
 type CheckKey = 'TYPO' | 'EOL' | 'DOC_CONTENT' | 'DOC_DOC' | 'DOC_MENU' | 'DOC_EXECUTION'
 type Availability = { ok: boolean; text: string }
-type Readiness = { summary: 'ready' | 'required' | 'running' | 'unknown'; menu: Availability; execution: Availability }
+type SummaryState = 'ready' | 'required' | 'stale' | 'running' | 'unknown'
+type CrawlAvailability = Availability & { jobId?: string; menuLocation: boolean }
+type Readiness = { summary: SummaryState; crawl: CrawlAvailability; execution: Availability }
 type SummaryView = { summary: { status: string } | null; stale: boolean | null }
-type MenuView = { job: { status: string; stale: boolean; revision: number; crawlJobId?: string | null; generationMode?: string; output?: { completionStatus?: string } | null } | null }
+type CrawlView = { job: { jobId: string; status: string; purpose?: string; updatedAt: string } | null }
+type MenuView = { job: { status: string; stale: boolean; generationMode?: string; crawlJobId?: string | null; output?: { completionStatus?: string } | null } | null; crawls?: { jobId: string; pageCount: number; createdAt: string }[] }
 type ExecutionView = { run: { status: string; passCount: number; failCount: number; naCount: number } | null }
 type DecisionFilter = 'ALL' | 'PENDING' | 'CONFIRMED' | 'DISMISSED'
 
 const labels: Record<string, string> = { RUNNING: '매뉴얼 분석 중', PAUSING: '중단 확인 중', PAUSED: '매뉴얼 검토 중단됨', COMPLETED: '검사 완료', PARTIAL: '일부 검사 미완료', FAILED: '분석 실패', INTERRUPTED: '분석 중단' }
-const stages: Record<string, string> = { EXTRACTING: 'PDF 텍스트·OCR 확인 중', REVIEWING: '지원 종료 표기 검토 중', PAGE_DONE: '페이지 결과 저장 중', FINALIZING: '최종 결과 저장 중', CLAUDE_SUBMITTING: 'Claude 검토 요청 중', CLAUDE_WAITING: 'Claude 검토 대기 중(배치 처리)', CLAUDE_VERIFYING: '근거 확인·후보 정리 중', PAUSING: '현재 처리 중단 확인 중', PAUSED: '중단됨', INTERRUPTED: '중단됨', FAILED: '처리 실패', COMPLETED: '검토 완료', PARTIAL: '검토 종료 · 확인 필요' }
+const stages: Record<string, string> = { SUMMARY_WAITING: '시험 세트 요약을 만드는 중', EXTRACTING: 'PDF 텍스트·OCR 확인 중', REVIEWING: '지원 종료 표기 검토 중', PAGE_DONE: '페이지 결과 저장 중', FINALIZING: '최종 결과 저장 중', CLAUDE_SUBMITTING: 'Claude 검토 요청 중', CLAUDE_WAITING: 'Claude 검토 대기 중(배치 처리)', CLAUDE_VERIFYING: '근거 확인·후보 정리 중', PAUSING: '현재 처리 중단 확인 중', PAUSED: '중단됨', INTERRUPTED: '중단됨', FAILED: '처리 실패', COMPLETED: '검토 완료', PARTIAL: '검토 종료 · 확인 필요' }
 const failures: Record<string, string> = {
   OCR_BUSY: '이전 OCR 작업이 처리 중입니다. 잠시 후 다시 시작해 주세요.',
   SERVER_RESTARTED: '서버가 재시작되어 중단됐습니다. 저장된 페이지부터 이어서 검토할 수 있습니다.',
@@ -46,46 +49,54 @@ const failures: Record<string, string> = {
   STOP_NOT_CONFIRMED: '처리 중단을 아직 확인하지 못했습니다. 중단 확인을 재시도해 주세요. 15분 안에 확인되지 않으면 자동으로 정리됩니다.',
   STOP_CONFIRMED_LATE: '처리 중단이 늦게 확인되어 정리했습니다. 저장된 페이지부터 이어서 검토할 수 있습니다.',
   STOP_TIMEOUT: '15분 동안 처리 중단을 확인하지 못해 정리했습니다. 저장된 페이지부터 이어서 검토할 수 있습니다.',
+  TEST_SET_SUMMARY_FAILED: '시험 세트 요약을 만들지 못했습니다. 01 자료 등록에서 요약 상태를 확인하세요.',
 }
 const claudeFailureLabels: Record<string, string> = { CLAUDE_ERRORED: '모델 처리 오류', CLAUDE_CANCELED: '취소됨', CLAUDE_EXPIRED: '배치 만료', CLAUDE_REFUSED: '모델이 처리를 거절함', CLAUDE_TRUNCATED: '결과가 한도를 넘어 잘림' }
-const checkOptions: { value: CheckKey; name: string; description: string; requires?: 'menu' | 'execution'; requirement?: string }[] = [
+const checkOptions: { value: CheckKey; name: string; description: string; requires?: 'crawl' | 'execution'; requirement?: string }[] = [
   { value: 'TYPO', name: '오탈자·용어 표기', description: '철자·띄어쓰기·같은 대상의 다른 표기' },
   { value: 'EOL', name: '지원 종료 SW 표기', description: '기준표(lifecycle.json)로 코드 판단' },
   { value: 'DOC_CONTENT', name: '설명서 필수 내용', description: '목차·공급자·지원·설치·문제해결 정보 등 누락' },
   { value: 'DOC_DOC', name: '문서 간 차이', description: '시험 세트 요약의 문서 간 차이·업체 요청 후보' },
-  { value: 'DOC_MENU', name: '설명서 ↔ 실제 화면', description: '메뉴 경로·버튼명·화면 구성 차이', requires: 'menu', requirement: '화면 수집 근거' },
+  { value: 'DOC_MENU', name: '설명서 ↔ 실제 화면(02 수집)', description: '메뉴 경로·버튼명·화면 구성 차이', requires: 'crawl', requirement: '화면 수집 근거' },
   { value: 'DOC_EXECUTION', name: '설명서 ↔ 시험 실행 결과', description: '설명서 동작과 05 실행 결과 차이', requires: 'execution', requirement: '시험 실행 근거' },
 ]
 const checkNames: Record<string, string> = Object.fromEntries(checkOptions.map(option => [option.value, option.name]))
 const defaultChecks: CheckKey[] = ['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_DOC']
-const summaryTexts: Record<Readiness['summary'], string> = {
-  ready: '준비됨',
-  required: '필요 — 최신 시험 세트 요약이 없거나 문서가 바뀌었습니다. 01 자료 등록에서 요약을 만들어 주세요',
-  running: '요약을 만드는 중입니다. 끝난 뒤 새로고침해 주세요',
+const summaryTexts: Record<SummaryState, string> = {
+  ready: '있음',
+  required: '없음 — 검토를 시작하면 자동으로 만듭니다',
+  stale: '문서가 바뀌어 오래됨 — 검토를 시작하면 자동으로 다시 만듭니다',
+  running: '생성 중',
   unknown: '확인하지 못함(시작할 때 서버가 최종 판단)',
 }
 const unknownAvailability: Availability = { ok: false, text: '확인하지 못함' }
+const unknownCrawl: CrawlAvailability = { ...unknownAvailability, menuLocation: false }
 const checking: Availability = { ok: false, text: '확인 중' }
 
-function summaryStateOf(view: SummaryView): Readiness['summary'] {
+function summaryStateOf(view: SummaryView): SummaryState {
   if (!view.summary) return 'required'
   if (view.summary.status === 'RUNNING') return 'running'
   if (view.summary.status !== 'COMPLETED') return 'required'
   if (view.stale === null) return 'unknown'
-  return view.stale ? 'required' : 'ready'
+  return view.stale ? 'stale' : 'ready'
 }
-function menuAvailability(view: MenuView): Availability {
-  const job = view.job
-  if (!job) return { ok: false, text: '없음 — 메뉴트리를 만들고 승인해 주세요' }
-  if (job.status !== 'APPROVED') return { ok: false, text: '미승인 — 메뉴트리를 검토·승인해 주세요' }
-  if (job.stale) return { ok: false, text: '문서가 바뀌어 오래된 메뉴트리입니다' }
-  if (!job.crawlJobId) return { ok: false, text: '업로드 메뉴라 화면 수집 결과가 없습니다' }
-  if (job.generationMode === 'MOCK' || job.output?.completionStatus === 'PARTIAL') return { ok: false, text: '일부 누락 또는 목업 메뉴트리라 사용할 수 없습니다' }
-  return { ok: true, text: `사용 가능 (revision ${job.revision})` }
+// 02 화면 수집: 서버와 같은 기준(완료됐고 수집 페이지가 있는 가장 최근 CRAWL)으로 본다. 완료 목록은 functional-menu 의 crawls 를 쓰고,
+// 최근 작업 상태(진행 중 등)는 playwright-crawls 로 덧붙인다. 메뉴 위치는 승인 메뉴트리가 그 수집으로 만들어졌을 때만 표시한다
+function crawlAvailability(crawl: CrawlView | null, menu: MenuView | null): CrawlAvailability {
+  const latest = crawl?.job && (!crawl.job.purpose || crawl.job.purpose === 'CRAWL') ? crawl.job : null
+  const running = !!latest && ['QUEUED', 'RUNNING'].includes(latest.status)
+  const completed = menu?.crawls?.find(item => item.pageCount > 0)
+    ?? (latest?.status === 'COMPLETED' ? { jobId: latest.jobId, createdAt: latest.updatedAt } : undefined)
+  if (!completed) return { ok: false, text: running ? '수집 진행 중 — 끝난 뒤 새로고침해 주세요' : '없음 — 02 화면 수집을 완료해 주세요', menuLocation: false }
+  const menuJob = menu?.job
+  const menuLocation = !!menuJob && menuJob.status === 'APPROVED' && !menuJob.stale && menuJob.crawlJobId === completed.jobId
+    && menuJob.generationMode !== 'MOCK' && menuJob.output?.completionStatus !== 'PARTIAL'
+  const note = running ? ' · 새 수집 진행 중(끝나기 전까지는 이 결과 사용)' : latest && latest.jobId !== completed.jobId ? ' · 최근 수집은 완료되지 않아 이전 결과 사용' : ''
+  return { ok: true, text: `완료 (${new Date(completed.createdAt).toLocaleString('ko-KR')})${note}`, jobId: completed.jobId, menuLocation }
 }
 function executionAvailability(view: ExecutionView): Availability {
   const run = view.run
-  if (!run) return { ok: false, text: '없음 — 시험을 수행해 주세요' }
+  if (!run) return { ok: false, text: '05 시험 실행 후 사용할 수 있습니다' }
   if (!['COMPLETED', 'PARTIAL'].includes(run.status)) return { ok: false, text: '실행이 끝나지 않았습니다' }
   const graded = run.passCount + run.failCount + run.naCount
   if (graded === 0) return { ok: false, text: '판정된 항목이 없습니다' }
@@ -103,9 +114,9 @@ function warningText(warning: string): string {
   return warning
 }
 // 시작을 막는 서버 오류 코드: 이 경우 근거 자료 상태를 서버 기준으로 다시 읽는다
-const readinessErrors = new Set(['TEST_SET_SUMMARY_REQUIRED', 'DEFECT_REVIEW_MENU_NOT_APPROVED', 'MENU_NOT_OBSERVED', 'EXECUTION_NOT_AVAILABLE'])
+const readinessErrors = new Set(['DEFECT_REVIEW_CRAWL_REQUIRED', 'DEFECT_REVIEW_MENU_NOT_APPROVED', 'EXECUTION_NOT_AVAILABLE'])
 
-export function ManualReviewPanel({ manual, onDocuments, submissionId, memberId, active = true }: { manual?: ReviewManual; onDocuments: () => void; submissionId: string; memberId: string; active?: boolean }) {
+export function ManualReviewPanel({ manual, onDocuments, onCrawl, submissionId, memberId, active = true }: { manual?: ReviewManual; onDocuments: () => void; onCrawl: () => void; submissionId: string; memberId: string; active?: boolean }) {
   const [view, setView] = useState<View>({ job: null, history: [] })
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [starting, setStarting] = useState(false)
   const [selected, setSelected] = useState(''), [filter, setFilter] = useState<CriterionGroup | 'ALL'>('ALL'), [decisionFilter, setDecisionFilter] = useState<DecisionFilter>('ALL')
@@ -132,15 +143,17 @@ export function ManualReviewPanel({ manual, onDocuments, submissionId, memberId,
   const loadReadiness = useCallback(async (signal: AbortSignal) => {
     const root = `/api/submissions/${submissionId}`
     const headers = { 'X-Member-Id': memberId }
-    const [summary, menu, execution] = await Promise.allSettled([
+    const [summary, crawl, menu, execution] = await Promise.allSettled([
       apiFetch(`${root}/test-set-summary`, { signal, headers }).then(r => r.json() as Promise<SummaryView>),
+      apiFetch(`${root}/playwright-crawls`, { signal, headers }).then(r => r.json() as Promise<CrawlView>),
       apiFetch(`${root}/functional-menu`, { signal, headers }).then(r => r.json() as Promise<MenuView>),
       apiFetch(`${root}/executions`, { signal, headers }).then(r => r.json() as Promise<ExecutionView>),
     ])
     if (signal.aborted) return
+    // 메뉴 조회가 실패해도 수집 가용성은 그대로 보여 준다(메뉴 위치만 빠진다)
     setReadiness({
       summary: summary.status === 'fulfilled' ? summaryStateOf(summary.value) : 'unknown',
-      menu: menu.status === 'fulfilled' ? menuAvailability(menu.value) : unknownAvailability,
+      crawl: crawl.status === 'fulfilled' || menu.status === 'fulfilled' ? crawlAvailability(crawl.status === 'fulfilled' ? crawl.value : null, menu.status === 'fulfilled' ? menu.value : null) : unknownCrawl,
       execution: execution.status === 'fulfilled' ? executionAvailability(execution.value) : unknownAvailability,
     })
   }, [submissionId, memberId])
@@ -161,10 +174,9 @@ export function ManualReviewPanel({ manual, onDocuments, submissionId, memberId,
   }, [active, manual?.fileId, submissionId, loadReadiness])
   useEffect(() => () => action.current?.abort(), [])
   const busy = ['RUNNING', 'PAUSING'].includes(view.job?.status || '')
-  // 화면 수집·실행 결과는 사용 가능할 때만 고른다. 요약 상태가 필요·생성 중이면 시작하지 않는다
-  const effectiveChecks = checks.filter(check => check === 'DOC_MENU' ? readiness?.menu.ok === true : check === 'DOC_EXECUTION' ? readiness?.execution.ok === true : true)
+  // 화면 수집·실행 결과는 사용 가능할 때만 고른다. 시험 세트 요약은 서버가 시작 때 없거나 오래됐으면 만들고 기다린다
+  const effectiveChecks = checks.filter(check => check === 'DOC_MENU' ? readiness?.crawl.ok === true : check === 'DOC_EXECUTION' ? readiness?.execution.ok === true : true)
   const summaryState = readiness?.summary ?? 'unknown'
-  const startBlocked = summaryState === 'required' || summaryState === 'running'
   const toggleCheck = (check: CheckKey) => setChecks(current => current.includes(check) ? current.filter(item => item !== check) : [...current, check])
   const start = async (kind = 'start') => {
     mutation.current++
@@ -178,7 +190,7 @@ export function ManualReviewPanel({ manual, onDocuments, submissionId, memberId,
         : { method: 'POST', signal: controller.signal, headers: { 'X-Member-Id': memberId } }
       const response = await apiFetch(target, init)
       const value = await response.json() as View
-      if (!controller.signal.aborted) { mutation.current++; setView(value); setReceivedAt(Date.now()); setSelected(kind === 'start' ? '' : value.job!.jobId); if (kind === 'start') { setFilter('ALL'); setDecisionFilter('ALL'); setNovelOnly(false) } }
+      if (!controller.signal.aborted) { mutation.current++; setView(value); setReceivedAt(Date.now()); setSelected(kind === 'start' ? '' : value.job!.jobId); if (kind === 'start') { setFilter('ALL'); setDecisionFilter('ALL'); setNovelOnly(false); void loadReadiness(controller.signal) } }
     } catch (e) {
       if (!controller.signal.aborted) {
         setError(e instanceof Error ? e.message : '검토를 시작하지 못했습니다.')
@@ -225,9 +237,11 @@ export function ManualReviewPanel({ manual, onDocuments, submissionId, memberId,
     <div className="manual-review-readiness" aria-label="근거 자료 준비 상태">
       <h3>근거 자료 준비 상태</h3>
       <ul>
-        <li><strong>시험 세트 요약</strong>: {readiness ? summaryTexts[summaryState] : checking.text}{summaryState === 'required' && <> <button type="button" className="quiet-button" onClick={onDocuments}>01 자료 등록으로 이동</button></>}</li>
-        <li><strong>화면 수집 결과(승인 메뉴트리)</strong>: {readiness ? readiness.menu.text : checking.text}</li>
-        <li><strong>05 시험 실행 결과</strong>: {readiness ? readiness.execution.text : checking.text}</li>
+        <li><strong>01 자료 등록</strong>: 매뉴얼 등록됨</li>
+        <li><strong>시험 세트 요약</strong>: {readiness ? summaryTexts[summaryState] : checking.text}</li>
+        <li><strong>02 화면 수집</strong>: {readiness ? readiness.crawl.text : checking.text}{readiness && !readiness.crawl.ok && <> <button type="button" className="quiet-button" onClick={onCrawl}>02 화면 수집으로 이동</button></>}</li>
+        {readiness?.crawl.ok && readiness.crawl.menuLocation && <li className="manual-review-note">03 승인 메뉴트리의 메뉴 위치 포함</li>}
+        <li><strong>05 시험 실행</strong>: {readiness ? readiness.execution.text : checking.text}</li>
       </ul>
     </div>
     <fieldset className="manual-review-checks">
@@ -247,7 +261,7 @@ export function ManualReviewPanel({ manual, onDocuments, submissionId, memberId,
       <p>Claude 검사는 배치로 처리해 비용을 줄입니다. 결과까지 수 분~수 시간 걸릴 수 있으며, 화면을 닫아도 서버에서 계속 진행됩니다.</p>
       {!pdf && <p role="status">현재 자동 검토는 50 MiB 이하 PDF 매뉴얼을 지원합니다.</p>}
       <div className="manual-review-toolbar">
-        <button type="button" className="primary-button" disabled={!pdf || loading || starting || !!view.activeElsewhere || busy || startBlocked || effectiveChecks.length === 0} onClick={() => void start()}>{pendingAction === 'start' ? '검토 요청 중…' : '매뉴얼 검토 시작'}</button>
+        <button type="button" className="primary-button" disabled={!pdf || loading || starting || !!view.activeElsewhere || busy || effectiveChecks.length === 0} onClick={() => void start()}>{pendingAction === 'start' ? '검토 요청 중…' : '매뉴얼 검토 시작'}</button>
         {busy && <button type="button" className="quiet-button" disabled={starting} onClick={() => void start('pause')}>{pendingAction === 'pause' ? '중단 요청 중…' : view.job?.status === 'PAUSING' ? '중단 확인 재시도' : '검토 중단'}</button>}
         {job?.resumable && !job.stale && !busy && <button type="button" className="primary-button" disabled={!pdf || starting || loading || !!view.activeElsewhere} onClick={() => void start('resume')}>{pendingAction === 'resume' ? '이어 작업 요청 중…' : '이어서 검토'}</button>}
         <button type="button" className="quiet-button" disabled={loading || starting} onClick={() => { const controller=new AbortController(); action.current?.abort(); action.current=controller; void load(controller.signal); void loadReadiness(controller.signal) }}>검토 이력 새로고침</button>

@@ -16,7 +16,7 @@ from summaries import _list, _normal, _obj
 
 log = logging.getLogger(__name__)
 
-DEFECT_PROMPT_VERSION = 'defect-review-v2'
+DEFECT_PROMPT_VERSION = 'defect-review-v3'
 DEFECT_EFFORT = 'high'
 DEFECT_MAX_TOKENS = 32000
 CHUNK_MAX_CHARS = 40_000
@@ -42,7 +42,7 @@ INSTRUCTIONS = """당신은 설명서 페이지를 결함 기준에 따라 검�
 - 품질 특성과 결함 정도(H/M/L)는 쓰지 않는다.
 - 각 블록 줄 앞의 대괄호 값이 blockId 다. documentEvidence의 page 와 blockId 는 그 값을 그대로 쓴다.
 - documentEvidence의 quote는 해당 페이지 블록 텍스트 안에 그대로 있는 200자 이하 구절이다. 고쳐 쓰지 않는다.
-- screenEvidence는 시험 세트 맥락의 screens.nodes, screens.pages 의 id 와 그 항목의 문구만 쓴다. screens.rows 는 연결 힌트일 뿐 근거가 아니다.
+- screenEvidence는 시험 세트 맥락의 screens.nodes, screens.pages 의 id 와 그 항목의 문구만 쓴다. screens.rows 는 연결 힌트일 뿐 근거가 아니다. screens.nodes 와 rows 가 비어 있으면 메뉴 위치 정보 없이 수집 페이지만 있는 것이다. 이때는 pages 의 문구만 근거로 쓰고 메뉴 위치를 추정하지 않는다.
 - executionEvidence는 execution.items 의 caseId 와 그 항목의 문구만 쓴다.
 - typo.original 은 documentEvidence의 quote 안에 그대로 있어야 한다. suggestion 은 수정 제안이다.
 - 시험 세트 맥락의 previousDecisions 는 시험자가 이미 판정한 후보다. DISMISSED 와 같은 근거·같은 내용이면 다시 내지 않는다. CONFIRMED 와 같은 결함이면 다시 내지 않는다. 근거가 달라졌으면 낼 수 있고, 그 경우 uncertainty 에 이전 판정과 무엇이 다른지 적는다.

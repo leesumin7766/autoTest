@@ -146,7 +146,7 @@ public class RemoteCrawlService {
                 submissions.findByIdForUpdate(SubmissionId.of(submission)).orElseThrow();
                 var prepared="CRAWL".equals(purpose)?null:setups.prepareCheck(submission,member,draft,"CONNECTION".equals(purpose));
                 var setup=prepared==null?setups.get(submission,member):prepared.setup();
-                if(setup==null || setup.stale()) throw error(HttpStatus.CONFLICT,"SETUP_REQUIRED","현재 문서 기준의 접속 설정을 먼저 저장해 주세요.");
+                if(setup==null || setup.stale()) throw error(HttpStatus.CONFLICT,"SETUP_REQUIRED","접속 설정을 먼저 저장해 주세요.");
                 if(!Set.of("NONE","FORM_AUTO","BASIC_AUTH").contains(setup.loginMethod()))
                     throw error(HttpStatus.CONFLICT,"LOGIN_METHOD_UNSUPPORTED","현재 자동 실행은 일반 로그인·Basic 인증·로그인 없음만 지원합니다.");
                 String password=prepared==null?jdbc.queryForObject("SELECT password_ciphertext FROM playwright_crawl_setups WHERE submission_id=?",String.class,submission):prepared.passwordCiphertext();

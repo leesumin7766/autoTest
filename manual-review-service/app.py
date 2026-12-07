@@ -381,8 +381,9 @@ class ScreenRow(BaseModel):
 
 
 class Screens(BaseModel):
-    menuJobId: str = Field(min_length=1, max_length=100)
-    menuRevision: int = Field(ge=0)
+    # 메뉴 위치(03 승인 메뉴)는 선택이다. 없으면 nodes·rows 가 비고 수집 페이지(pages)만 근거가 된다
+    menuJobId: str | None = Field(default=None, min_length=1, max_length=100)
+    menuRevision: int | None = Field(default=None, ge=0)
     crawlJobId: str | None = Field(default=None, max_length=100)
     nodes: list[ScreenNode] = Field(max_length=5000)
     pages: list[ScreenPage] = Field(max_length=1000)

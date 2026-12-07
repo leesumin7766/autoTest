@@ -132,18 +132,22 @@ public class PlaywrightSetupService {
         return jdbc.query("SELECT updated_at::text FROM playwright_crawl_setups WHERE submission_id=? AND member_id=?",(rs,n)->rs.getString(1),id,member).stream().findFirst().orElse("");
     }
 
+    /**
+     * 로그인 설정 조회. 로그인 정보는 문서와 따로 기억하므로 문서가 바뀌어도 stale 로 보지 않는다(항상 false).
+     * document_digest 는 저장만 하고 판단에는 쓰지 않는다. 문서 준비 상태 확인(verifyReadySubmission)은 그대로 한다.
+     */
     public SetupView get(UUID id, long memberId) {
-        String currentDigest = verifyReadySubmission(id, memberId).digest();
+        verifyReadySubmission(id, memberId);
         var rows = jdbc.query("""
                 SELECT target_url, login_method, login_instructions, test_account_label,
-                       crawl_scope_notes, test_data_notes, test_environment_confirmed, document_digest,
+                       crawl_scope_notes, test_data_notes, test_environment_confirmed,
                        automation_config::text, password_ciphertext IS NOT NULL AS password_configured
                 FROM playwright_crawl_setups WHERE submission_id=? AND member_id=?
                 """, (rs, row) -> new SetupView(rs.getString("target_url"), rs.getString("login_method"),
                         rs.getString("login_instructions"), rs.getString("test_account_label"),
                         rs.getString("crawl_scope_notes"), rs.getString("test_data_notes"),
                         rs.getBoolean("test_environment_confirmed"),
-                        !currentDigest.equals(rs.getString("document_digest").trim()),
+                        false,
                         "CONFIGURED", readAutomation(rs.getString("automation_config")),
                         rs.getBoolean("password_configured")), id, memberId);
         return rows.stream().findFirst().orElse(null);

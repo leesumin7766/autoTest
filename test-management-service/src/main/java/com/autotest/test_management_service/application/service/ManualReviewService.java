@@ -46,6 +46,11 @@ public class ManualReviewService {
     /** Claude 배치 대기 상한과 상태 조회 간격 */
     static final Duration CLAUDE_LIMIT=Duration.ofHours(26);
     static final Duration CLAUDE_POLL=Duration.ofSeconds(30);
+    /** 시험 세트 요약 대기 상한과 확인 간격. 테스트에서 줄일 수 있게 패키지에 연다 */
+    static Duration SUMMARY_LIMIT=Duration.ofMinutes(60);
+    static Duration SUMMARY_POLL=Duration.ofSeconds(10);
+    /** 요약이 필요한 검사(Claude 맥락·문서 간 후보). EOL 만 고르면 요약을 확인하지도 만들지도 않는다 */
+    private static final Set<String> SUMMARY_CHECKS=Set.of("TYPO","DOC_CONTENT","DOC_DOC","DOC_MENU","DOC_EXECUTION");
     private static final java.util.regex.Pattern SAFE_ID=java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,100}");
     private static final java.util.regex.Pattern CODE=java.util.regex.Pattern.compile("[A-Z][A-Z0-9_]{0,79}");
     private final JdbcTemplate jdbc;
@@ -259,22 +264,38 @@ public class ManualReviewService {
         });
         worker.submit(()->analyze(in));return get(id,member,in.job());
     }
-    /** 검토 항목·근거 대상을 확정한다. 조건이 부족하면 409 로 막고, 통과한 선택(요약·메뉴 revision·실행)을 options 에 남긴다 */
+    /**
+     * 검토 항목·근거 대상을 확정한다. 조건이 부족하면 409 로 막고, 통과한 선택(요약·수집·메뉴 revision·실행)을 options 에 남긴다.
+     * 요약이 필요한데 최신 요약이 없으면 여기서 만들기만 시작하고, 완료되지 않았으면 summaryPending 만 남긴다(작업 진행 중에 기다린다).
+     */
     private ObjectNode options(UUID id,long member,List<String> requested,UUID menuJobId,UUID executionRunId){
         var checks=new LinkedHashSet<>(requested==null?DEFAULT_CHECKS:requested);
         if(checks.isEmpty()||!CHECKS.containsAll(checks))throw new TestManagementException(TestManagementErrorCode.MANUAL_REVIEW_CHECKS_INVALID);
-        var summary=summaries.fresh(id).orElseThrow(()->new TestManagementException(TestManagementErrorCode.TEST_SET_SUMMARY_REQUIRED));
         var options=mapper.createObjectNode();
         var list=options.putArray("checks");checks.forEach(list::add);
-        options.put("summaryId",summary.summaryId().toString());
+        if(needsSummary(checks)){
+            var fresh=summaries.fresh(id);
+            if(fresh.isPresent())options.put("summaryId",fresh.get().summaryId().toString());
+            else{
+                var started=summaries.start(id,member).body();
+                if("COMPLETED".equals(started.path("status").asText()))options.put("summaryId",started.path("summaryId").asText());
+                else options.put("summaryPending",true);
+            }
+        }
         if(checks.contains("DOC_MENU")){
+            // 화면 근거는 02 수집이 기본이다. 문서 지문은 보지 않는다(화면은 프로그램 쪽 사실)
+            UUID crawl=latestCrawl(id,member);
+            if(crawl==null)throw new TestManagementException(TestManagementErrorCode.DEFECT_REVIEW_CRAWL_REQUIRED);
+            options.put("crawlJobId",crawl.toString());
+            // 03 승인 메뉴는 선택 사항이다. 같은 수집을 쓴 승인 메뉴일 때만 메뉴 위치를 덧붙인다
             UUID menu=menuJobId!=null?menuJobId:latestApprovedMenu(id);
             var job=menu==null?null:menuJob(id,member,menu);
-            if(job==null||!"APPROVED".equals(job.path("status").asText())||job.path("stale").asBoolean()||"MOCK".equals(job.path("generationMode").asText())
-                    ||"PARTIAL".equals(job.path("output").path("completionStatus").asText()))
-                throw new TestManagementException(TestManagementErrorCode.DEFECT_REVIEW_MENU_NOT_APPROVED);
-            if(!job.hasNonNull("crawlJobId"))throw new TestManagementException(TestManagementErrorCode.MENU_NOT_OBSERVED);
-            options.put("menuJobId",menu.toString()).put("menuRevision",job.path("revision").asInt());
+            boolean usable=job!=null&&"APPROVED".equals(job.path("status").asText())&&!job.path("stale").asBoolean()
+                    &&!"MOCK".equals(job.path("generationMode").asText())&&!"PARTIAL".equals(job.path("output").path("completionStatus").asText())
+                    &&job.hasNonNull("crawlJobId")&&crawl.toString().equals(job.path("crawlJobId").asText());
+            // 시작 본문에서 메뉴를 직접 골랐다면 조건이 안 맞는 것을 알려 준다. 고르지 않았다면 조용히 메뉴 없이 간다
+            if(menuJobId!=null&&!usable)throw new TestManagementException(TestManagementErrorCode.DEFECT_REVIEW_MENU_NOT_APPROVED);
+            if(usable)options.put("menuJobId",menu.toString()).put("menuRevision",job.path("revision").asInt());
         }
         if(checks.contains("DOC_EXECUTION")){
             var run=executionRun(id,member,executionRunId);
@@ -283,6 +304,23 @@ public class ManualReviewService {
             options.put("executionRunId",run.path("runId").asText());
         }
         return options;
+    }
+    private static boolean needsSummary(Collection<String> checks){
+        return checks.stream().anyMatch(SUMMARY_CHECKS::contains);
+    }
+    /** 02 화면 수집 중 가장 최근 것: 이 제출·이 사용자의 완료된 CRAWL 작업이고 수집 페이지가 1건 이상인 것 */
+    private UUID latestCrawl(UUID id,long member){
+        var rows=jdbc.query("""
+            SELECT j.job_id FROM playwright_crawl_jobs j
+            WHERE j.submission_id=? AND j.member_id=? AND j.purpose='CRAWL' AND j.status='COMPLETED'
+              AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id)
+            ORDER BY j.created_at DESC LIMIT 1
+            """,(rs,n)->rs.getObject(1,UUID.class),id,member);
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+    private boolean crawlCompleted(UUID id,long member,String crawl){
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND member_id=? AND purpose='CRAWL' AND status='COMPLETED')",
+            Boolean.class,UUID.fromString(crawl),id,member));
     }
     private UUID latestApprovedMenu(UUID id){
         var rows=jdbc.query("SELECT job_id FROM functional_menu_jobs WHERE submission_id=? AND status='APPROVED' ORDER BY created_at DESC LIMIT 1",(rs,n)->rs.getObject(1,UUID.class),id);
@@ -647,32 +685,41 @@ public class ManualReviewService {
         context.set("previousDecisions",previous);
         return context;
     }
-    /** 화면 근거: 승인 메뉴의 실제 수집 노드·수집 페이지 글자, 승인 행(연결 힌트). 행의 기능명·설명은 화면 근거가 아니다 */
+    /**
+     * 화면 근거: 02 수집 페이지(항상)와, 같은 수집을 쓴 승인 메뉴가 있을 때만 그 메뉴의 실제 수집 노드·승인 행(연결 힌트).
+     * 행의 기능명·설명은 화면 근거가 아니다. 수집 작업이 COMPLETED 로 없거나 메뉴가 바뀌었으면 CONTEXT_CHANGED
+     */
     private ObjectNode screens(Review review){
         var options=review.options();
-        var menu=menuJob(review.submission(),review.member(),UUID.fromString(options.path("menuJobId").asText()));
-        if(menu==null||!"APPROVED".equals(menu.path("status").asText())||menu.path("stale").asBoolean()||!menu.hasNonNull("crawlJobId")
-                ||menu.path("revision").asInt()!=options.path("menuRevision").asInt())throw new ProcessingFailure("CONTEXT_CHANGED");
-        String crawl=menu.path("crawlJobId").asText();
-        var nodes=mapper.createArrayNode();var idsByKey=new HashMap<String,List<String>>();
-        for(var node:menu.path("webStructure").path("nodes")){
-            String nodeId=node.path("sourceId").asText();
-            nodes.addObject().put("id",nodeId).put("kind",node.path("kind").asText()).put("location",node.path("location").asText())
-                .set("path",node.path("path").deepCopy());
-            idsByKey.computeIfAbsent(node.path("menuKey").asText(),key->new ArrayList<>()).add(nodeId);
+        String crawl=options.path("crawlJobId").asText("");
+        if(crawl.isBlank()||!crawlCompleted(review.submission(),review.member(),crawl))throw new ProcessingFailure("CONTEXT_CHANGED");
+        var screens=mapper.createObjectNode();
+        var nodes=mapper.createArrayNode();var rows=mapper.createArrayNode();
+        if(options.hasNonNull("menuJobId")){
+            var menu=menuJob(review.submission(),review.member(),UUID.fromString(options.path("menuJobId").asText()));
+            if(menu==null||!"APPROVED".equals(menu.path("status").asText())||menu.path("stale").asBoolean()||!crawl.equals(menu.path("crawlJobId").asText())
+                    ||menu.path("revision").asInt()!=options.path("menuRevision").asInt())throw new ProcessingFailure("CONTEXT_CHANGED");
+            var idsByKey=new HashMap<String,List<String>>();
+            for(var node:menu.path("webStructure").path("nodes")){
+                String nodeId=node.path("sourceId").asText();
+                nodes.addObject().put("id",nodeId).put("kind",node.path("kind").asText()).put("location",node.path("location").asText())
+                    .set("path",node.path("path").deepCopy());
+                idsByKey.computeIfAbsent(node.path("menuKey").asText(),key->new ArrayList<>()).add(nodeId);
+            }
+            for(var row:menu.path("output").path("rows")){
+                var ids=mapper.createArrayNode();
+                for(var key:row.path("matchedMenuKeys"))for(String nodeId:idsByKey.getOrDefault(key.asText(),List.of()))ids.add(nodeId);
+                rows.addObject().put("rowId",row.path("rowId").asText()).put("functionName",row.path("functionName").asText())
+                    .put("location",row.path("location").asText()).set("nodeIds",ids);
+            }
+            screens.put("menuJobId",options.path("menuJobId").asText()).put("menuRevision",menu.path("revision").asInt());
+        }else{
+            screens.putNull("menuJobId");screens.putNull("menuRevision");
         }
         var pages=jdbc.query("SELECT page_index,COALESCE(url,''),COALESCE(title,''),COALESCE(left(body_text,1500),'') FROM playwright_crawl_pages WHERE job_id=? ORDER BY page_index",
             (rs,n)->mapper.createObjectNode().put("id","page:"+rs.getInt(1)).put("url",rs.getString(2)).put("title",rs.getString(3)).put("text",rs.getString(4)),
             UUID.fromString(crawl));
-        var rows=mapper.createArrayNode();
-        for(var row:menu.path("output").path("rows")){
-            var ids=mapper.createArrayNode();
-            for(var key:row.path("matchedMenuKeys"))for(String nodeId:idsByKey.getOrDefault(key.asText(),List.of()))ids.add(nodeId);
-            rows.addObject().put("rowId",row.path("rowId").asText()).put("functionName",row.path("functionName").asText())
-                .put("location",row.path("location").asText()).set("nodeIds",ids);
-        }
-        var screens=mapper.createObjectNode().put("menuJobId",options.path("menuJobId").asText()).put("menuRevision",menu.path("revision").asInt())
-            .put("crawlJobId",crawl);
+        screens.put("crawlJobId",crawl);
         screens.set("nodes",nodes);screens.set("pages",mapper.valueToTree(pages));screens.set("rows",rows);
         return screens;
     }
@@ -807,6 +854,40 @@ public class ManualReviewService {
         return new ClaudeEnd(status,error);
     }
 
+    /** 최신 요약이 실패했는지(이 제출). 요약 대기를 실패로 끝내는 기준이다 */
+    private boolean latestSummaryFailed(UUID submission){
+        return "FAILED".equals(jdbc.query("SELECT status FROM test_set_summaries WHERE submission_id=? ORDER BY created_at DESC LIMIT 1",
+            (rs,n)->rs.getString(1),submission).stream().findFirst().orElse(""));
+    }
+    /**
+     * 요약이 필요한 통합 검토는 페이지 추출 뒤, Claude 맥락을 만들기 전에 요약이 생길 때까지 기다린다.
+     * 생기면 summaryId 를 options 에 저장하고 요약 대기 표시를 지운다. 일시정지·attempt 교체면 null.
+     */
+    private Review awaitSummary(Input in,Review review)throws InterruptedException{
+        var options=review.options();
+        var checks=new ArrayList<String>();options.path("checks").forEach(c->checks.add(c.asText()));
+        if(!needsSummary(checks)||options.hasNonNull("summaryId"))return review;
+        jdbc.update("UPDATE manual_review_jobs SET stage='SUMMARY_WAITING',updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",in.job(),in.attempt());
+        Instant limit=Instant.now().plus(SUMMARY_LIMIT);
+        Instant next=Instant.now();
+        while(true){
+            if(!active(in))return null;
+            if(!Instant.now().isBefore(next)){
+                var fresh=summaries.fresh(review.submission());
+                if(fresh.isPresent()){
+                    var saved=mapper.createObjectNode().put("summaryId",fresh.get().summaryId().toString());
+                    if(jdbc.update("UPDATE manual_review_jobs SET options=(options-'summaryPending')||?::jsonb,updated_at=now() WHERE job_id=? AND attempt=? AND status='RUNNING'",
+                            saved.toString(),in.job(),in.attempt())!=1)return null;
+                    return review(in.job());
+                }
+                if(latestSummaryFailed(review.submission()))throw new ProcessingFailure("TEST_SET_SUMMARY_FAILED");
+                next=Instant.now().plus(SUMMARY_POLL);
+            }
+            if(Instant.now().isAfter(limit))throw new ProcessingFailure("TEST_SET_SUMMARY_FAILED");
+            Thread.sleep(Math.min(1000,SUMMARY_POLL.toMillis()));
+        }
+    }
+
     private void analyze(Input in){
         String failure=null;
         try{
@@ -846,6 +927,8 @@ public class ManualReviewService {
                 var output=aggregate(in.job(),total,in.asOf());
                 if(review==null){terminal(in,output.path("status").asText(),null);}
                 else{
+                    review=awaitSummary(in,review);
+                    if(review==null)return;
                     var end=claude(in,review,sha,extractor,total,output);
                     // null 이면 일시정지·attempt 교체로 이미 넘어간 것이므로 끝내지 않는다
                     if(end!=null)terminal(in,end.status(),end.error());

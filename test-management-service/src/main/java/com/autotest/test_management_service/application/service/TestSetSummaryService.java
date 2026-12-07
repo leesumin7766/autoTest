@@ -24,6 +24,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -216,7 +218,15 @@ public class TestSetSummaryService {
         });
         if (claim.created()) {
             List<SubmittedDocument> snapshot = List.copyOf(documents);
-            worker.submit(() -> run(summary, snapshot, fingerprint));
+            Runnable launch = () -> worker.submit(() -> run(summary, snapshot, fingerprint));
+            // 매뉴얼 검토 시작처럼 바깥 트랜잭션 안에서 불렸다면, 행이 커밋된 뒤에 실행해야 결과를 기록할 수 있다
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCommit() { launch.run(); }
+                });
+            } else {
+                launch.run();
+            }
         }
         return claim.started();
     }

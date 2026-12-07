@@ -44,6 +44,7 @@ class PlaywrightSetupIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired PlaywrightCredentialCipher cipher;
     @Autowired RemoteCrawlService remote;
+    @Autowired PlaywrightSetupService setups;
     @org.springframework.test.context.bean.override.mockito.MockitoBean LocalCrawlDispatcher dispatcher;
     @Autowired jakarta.persistence.EntityManager entityManager;
     UUID id;
@@ -116,6 +117,21 @@ class PlaywrightSetupIntegrationTest {
                 .andExpect(jsonPath("$.setup.password").doesNotExist())
                 .andExpect(jsonPath("$.setup.passwordConfigured").value(true));
         mvc.perform(get(endpoint).header("X-Member-Id", "8102")).andExpect(status().isForbidden());
+    }
+
+    /** 문서가 바뀌어 다시 사전 검증을 마치면 로그인 설정은 그대로 쓰고, stale 로 보지 않으며 화면 수집도 막지 않는다 */
+    @Test void documentChangeKeepsLoginSettingsNotStaleAndDoesNotBlockCrawlStart() throws Exception {
+        saveCrawlSetup();
+        jdbc.update("UPDATE submission_files SET extracted_text=? WHERE submission_id=? AND role='MANUAL'", "changed manual text", id);
+        String changed = DocumentDigest.of(persistence.findDocumentsBySubmissionId(SubmissionId.of(id)));
+        // 새 문서에 대한 사전 검증이 끝난 상태를 만든다(판정 본문은 그대로, 검증 지문만 새 문서 것)
+        jdbc.update("UPDATE submission_ai_deliveries SET verified_document_digest=? WHERE submission_id=?", changed, id);
+        mvc.perform(get(endpoint).header("X-Member-Id", "8101")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.setup.stale").value(false));
+        assertFalse(setups.get(id, 8101).stale());
+        onlineAgent();
+        var started = remote.start(id, 8101, null); // one online agent is selected automatically
+        assertEquals("QUEUED", started.path("job").path("status").asText());
     }
 
     @Test void accountOrLoginOriginChangeRequiresNewPasswordAndSwitchToNoLoginDeletesIt() throws Exception {
