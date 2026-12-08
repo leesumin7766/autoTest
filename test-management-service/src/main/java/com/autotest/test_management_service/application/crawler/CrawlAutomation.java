@@ -68,13 +68,13 @@ public record CrawlAutomation(
             URI uri = URI.create(value);
             if (value.length() > 2048 || uri.getHost() == null
                     || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
-                    || uri.getUserInfo() != null || uri.getRawQuery() != null || uri.getFragment() != null
+                    || uri.getUserInfo() != null
                     || uri.getPort() > 65535 || uri.getPort() == 0)
                 throw new IllegalArgumentException();
             return uri;
         } catch (IllegalArgumentException ex) {
             throw new ProductDescriptionException(HttpStatus.BAD_REQUEST, "PLAYWRIGHT_URL_INVALID",
-                    "http/https URL을 입력하세요. URL에 계정정보, query parameter, fragment를 포함하지 마세요.");
+                    "http/https URL을 입력하세요. URL에 계정정보(아이디:비밀번호@)는 넣지 마세요.");
         }
     }
 

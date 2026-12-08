@@ -1,12 +1,13 @@
 const { chromium } = require('playwright');
-const { scope, normalizedUrl, dangerous, login, visible } = require('./engine');
+const { scope, normalizedUrl, dangerous, login, visible, loginRequest } = require('./engine');
 const { navigation, clickNavigation, expandNavigation } = require('./navigation');
 const { waitForScreen, screenState, observe } = require('./screen');
 const { languagePolicy, preferKorean, inspectLanguage } = require('./language');
 const { retryPlan } = require('./retry');
+const { sessionOptions } = require('./session');
 
 async function crawl(job, { signal, onPage, onProgress = async () => {}, browserType = chromium } = {}) {
-  if (!['NONE', 'FORM_AUTO', 'BASIC_AUTH'].includes(job.loginMethod)) throw new Error('LOGIN_METHOD_UNSUPPORTED');
+  if (!['NONE', 'FORM_AUTO', 'BASIC_AUTH', 'SSO'].includes(job.loginMethod)) throw new Error('LOGIN_METHOD_UNSUPPORTED');
   const options = job.automation, policy = scope(job);
   const seconds = options.pageLoadTimeoutSeconds ?? 60;
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) throw new Error('CRAWL_SCOPE_INVALID');
@@ -28,11 +29,12 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
   if(retry)for(const target of retry.targets)pendingPrior.add(target.menuKey);
   const languageSetup=languagePolicy(job.resume);
   let collectionLanguage={requested:'ko',browserLocale:languageSetup.browserLocale || 'default',status:'UNCONFIRMED',detected:'unknown',switched:false};
-  let authenticating = job.loginMethod === 'FORM_AUTO';
+  let authenticating = job.loginMethod === 'FORM_AUTO', blockedHost = null;
   const authPosts = new Set([new URL(options.loginUrl || job.targetUrl).pathname]);
   const redact = value => typeof value === 'string' ? (job.password ? value.replaceAll(job.password, '[REDACTED]') : value)
     : Array.isArray(value) ? value.map(redact) : value && typeof value === 'object'
       ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)])) : value;
+  const sessionExpired = () => { const error = new Error('SESSION_EXPIRED'); if (blockedHost) error.blockedHost = blockedHost; return error; };
   const summary = stopReason => {
     const remaining=[...skipped];
     if(retry)for(const target of retry.targets)if(!recovered.has(target.menuKey)&&!remaining.some(item=>item.menuKey===target.menuKey))remaining.push({...target,stage:'RETRY',reason:'RETRY_PENDING'});
@@ -45,17 +47,22 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
     const context = await browser.newContext({ viewport: { width: options.viewportWidth, height: options.viewportHeight },
       ...(languageSetup.browserLocale?{locale:languageSetup.browserLocale}:{}),
       ignoreHTTPSErrors: options.ignoreHTTPSErrors === true, serviceWorkers: 'block', acceptDownloads: false,
+      ...(job.loginMethod === 'SSO' ? sessionOptions(job.targetUrl, job.session) : {}),
       ...(job.loginMethod === 'BASIC_AUTH' ? { httpCredentials: { origin: new URL(job.targetUrl).origin, username: options.username, password: job.password } } : {}) });
     await context.route('**/*', async route => {
       try {
         const request = route.request(), url = new URL(request.url());
-        const post = authenticating && request.method() === 'POST' && url.origin === new URL(options.loginUrl || job.targetUrl).origin
-          && (authPosts.has(url.pathname) || /\/(login|signin|sign-in|authenticate|authentication|session|token)(\/|$)/i.test(url.pathname));
+        const post = authenticating && loginRequest(request, authPosts, policy.origins);
+        if (!policy.origins.has(url.origin) && request.isNavigationRequest() && !request.frame().parentFrame() && !count && !blockedHost) blockedHost = url.host;
         if (!policy.origins.has(url.origin) || dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !post)) return route.abort('blockedbyclient');
         return route.continue();
       } catch { return route.abort('blockedbyclient'); }
     });
     const page = await context.newPage();
+    // Redirects are followed by the browser without reaching route(): watch main-frame navigations too.
+    page.on('request', request => {
+      try { if (!count && !blockedHost && request.isNavigationRequest() && request.frame() === page.mainFrame() && !policy.origins.has(new URL(request.url()).origin)) blockedHost = new URL(request.url()).host; } catch {}
+    });
     let navigationFailureCode = null;
     page.on('requestfailed', request => {
       if(request.isNavigationRequest() && request.frame()===page.mainFrame()) {
@@ -87,7 +94,13 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
       });
       authenticating = false;
     }
-    if (page.url() === 'about:blank') await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: seconds * 1000 });
+    if (page.url() === 'about:blank') await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: seconds * 1000 })
+      .catch(error => { throw job.loginMethod === 'SSO' && blockedHost ? sessionExpired() : error; });
+    if (job.loginMethod === 'SSO') {
+      // A stored session that no longer works sends the browser to a login page or another site.
+      await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+      if (blockedHost || !policy.origins.has(new URL(page.url()).origin) || await visible(page.locator(options.passwordSelector || 'input[type="password"]'))) throw sessionExpired();
+    }
     await onProgress({stage:'LANGUAGE',current:'한국어 우선 설정 확인',remaining:0});
     await waitForScreen(page,policy,Math.min(deadline,Date.now()+seconds*1000));
     collectionLanguage=await preferKorean(page,languageSetup,{timeout:Math.max(1,Math.min(5000,deadline-Date.now()))});
@@ -160,7 +173,8 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
         continue;
       }
       const current = normalizedUrl(rawUrl);
-      if (job.loginMethod === 'FORM_AUTO' && await visible(page.locator(options.passwordSelector || 'input[type="password"]'))) throw new Error('LOGIN_FAILED');
+      if (['FORM_AUTO', 'SSO'].includes(job.loginMethod) && await visible(page.locator(options.passwordSelector || 'input[type="password"]')))
+        throw job.loginMethod === 'SSO' ? sessionExpired() : new Error('LOGIN_FAILED');
       let capturedLanguage;
       try {
         capturedLanguage=await page.evaluate(inspectLanguage);
@@ -248,7 +262,13 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
   } catch (error) {
     if (signal?.aborted) throw new Error('CRAWL_LEASE_LOST');
     if (Date.now() >= deadline && count) return summary('TIME_LIMIT');
+    if (error.blockedHost) throw error;
     if (/CERT_|certificate/i.test(error.message)) throw new Error('CERTIFICATE_ERROR');
+    if (blockedHost && !count) {
+      // The product sent the browser to another site (external SSO, hosting login): name it.
+      const scoped = new Error(/net::|ECONN|ENOTFOUND|Timeout/i.test(error.message) ? 'CONNECTION_SCOPE_BLOCKED' : error.message);
+      scoped.blockedHost = blockedHost; throw scoped;
+    }
     if (/net::|ECONN|ENOTFOUND|Timeout/i.test(error.message)) throw new Error('TARGET_UNREACHABLE');
     throw error;
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); await browser.close().catch(() => {}); }

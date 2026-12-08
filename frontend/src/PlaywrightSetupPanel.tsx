@@ -3,6 +3,7 @@ import { browserCheckMessage } from './browserCheckMessages'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { PreflightWarningDetails, type PreflightDiagnostics, type PreflightWarning } from './PreflightWarningDetails'
 import { RemoteCrawlPanel, type BrowserCheck, type BrowserExecutionHandle, type CheckType } from './RemoteCrawlPanel'
+import { sessionSecret, withoutQuery } from './playwrightSession'
 
 type LoginMethod = 'NONE' | 'FORM_AUTO' | 'BASIC_AUTH' | 'MANUAL' | 'SSO' | 'OTHER'
 export type Automation = {
@@ -36,6 +37,9 @@ const emptySetup: Setup = {
 export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, preflight, active = true }: Props) {
   const [setup, setSetup] = useState<Setup>(emptySetup)
   const [password, setPassword] = useState('')
+  const [sessionHeaders, setSessionHeaders] = useState('')
+  const [sessionState, setSessionState] = useState('')
+  const [capturing, setCapturing] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -56,6 +60,10 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
   const ready = deliveryStatus === 'DELIVERED' && ['READY', 'READY_WITH_WARNINGS'].includes(preflight?.decision ?? '')
     && preflight?.generationGate?.allowed !== false
   const automatic = setup.loginMethod === 'FORM_AUTO' || setup.loginMethod === 'BASIC_AUTH'
+  const sessionLogin = setup.loginMethod === 'SSO'
+  // 회사 SSO 처럼 로그인 전에는 다른 사이트로 넘어가는 제품: 세션 로그인이면 그 연결 결과로도 다음 단계를 연다
+  const connectionReady = checks.CONNECTION?.status === 'COMPLETED'
+    || (sessionLogin && checks.CONNECTION?.status === 'FAILED' && checks.CONNECTION.errorCode === 'CONNECTION_SCOPE_BLOCKED')
   const endpoint = `/api/submissions/${submissionId}/playwright-setup`
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -64,7 +72,7 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
     if (!response.ok) throw new Error(body.message || 'Playwright 준비 설정을 불러오지 못했습니다.')
     if (signal?.aborted) return
     setSetup(body.setup ? { ...emptySetup, ...body.setup, automation: { ...automationDefaults, ...body.setup.automation } } : emptySetup)
-    setPassword(''); setSaved(Boolean(body.setup)); setDirty(false); setLoaded(true); setError('')
+    setPassword(''); setSessionHeaders(''); setSessionState(''); setSaved(Boolean(body.setup)); setDirty(false); setLoaded(true); setError('')
   }, [endpoint, memberId])
   useEffect(() => {
     if (!ready) { setLoaded(false); setPassword(''); return }
@@ -80,7 +88,7 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
     catch { setTlsPolicyLoading(false); setTlsPolicyError(''); return }
     const controller=new AbortController();setTlsPolicyLoading(true);setTlsPolicyError('')
     const timer=window.setTimeout(()=>{
-      void fetch(`${endpoint}/tls-policy?targetUrl=${encodeURIComponent(setup.targetUrl.trim())}`,{headers:{'X-Member-Id':memberId},signal:controller.signal})
+      void fetch(`${endpoint}/tls-policy?targetUrl=${encodeURIComponent(withoutQuery(setup.targetUrl))}`,{headers:{'X-Member-Id':memberId},signal:controller.signal})
         .then(async response=>{if(!response.ok)throw Error('인증서 예외 설정을 조회하지 못했습니다. 아래 인증서 설정을 직접 확인해 주세요.');return response.json()})
         .then(value=>{if(controller.signal.aborted)return;setSetup(current=>({...current,automation:{...current.automation,ignoreHTTPSErrors:value.ignoreHTTPSErrors===true}}))})
         .catch(failure=>{if(!controller.signal.aborted)setTlsPolicyError(failure.message)})
@@ -104,11 +112,16 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
   const draft = () => ({ targetUrl: setup.targetUrl, loginMethod: setup.loginMethod,
     loginInstructions: setup.loginInstructions, testAccountLabel: setup.testAccountLabel, crawlScopeNotes: setup.crawlScopeNotes,
     testDataNotes: setup.testDataNotes, testEnvironmentConfirmed: setup.testEnvironmentConfirmed,
-    automation: setup.automation, password: automatic ? password : undefined })
-  const runCheck = async (type: CheckType) => {
+    automation: setup.automation, password: sessionLogin ? sessionSecret(sessionHeaders, sessionState) : automatic ? password : undefined })
+  const runCheck = async (type: CheckType, capture = false) => {
     if(tlsPolicyLoading||tlsPolicyError)return
     setCheckErrors(current => ({ ...current, [type]: '' })); setChecking(true)
-    try { if (!execution.current) throw new Error('실행 준비가 완료되지 않았습니다.'); await execution.current.runCheck(type, draft()) }
+    try {
+      if (!execution.current) throw new Error('실행 준비가 완료되지 않았습니다.')
+      if (type === 'LOGIN') setCapturing(capture)
+      // 직접 로그인: 원격 PC에 브라우저 창을 띄워 사용자가 로그인하고, 그 세션을 받아 온다
+      await execution.current.runCheck(type, capture ? { ...draft(), password: JSON.stringify({ capture: true }) } : draft())
+    }
     catch (failure) { setCheckErrors(current => ({ ...current, [type]: failure instanceof Error ? failure.message : '테스트 요청 실패' })); setChecking(false) }
   }
   const report = (type: CheckType) => {
@@ -116,9 +129,10 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
     if (checkErrors[type]) return <p className="error-copy" role="alert">{checkErrors[type]}</p>
     if (!check) return null
     return <p role="status" className={check.status === 'FAILED' ? 'error-copy' : 'browser-check-result'}>
-      {check.agentName} · {check.status === 'QUEUED' ? '실행 대기 중…' : check.status === 'RUNNING' ? '테스트 중…'
+      {check.agentName} · {check.status === 'QUEUED' ? '실행 대기 중…' : check.status === 'RUNNING' ? type === 'LOGIN' && capturing ? '그 PC에 열린 브라우저 창에서 로그인한 뒤, 오른쪽 아래 "로그인 완료" 버튼을 눌러 주세요(최대 10분).' : '테스트 중…'
         : check.status === 'COMPLETED' ? type === 'CONNECTION' ? `연결 확인 · HTTP ${check.result?.httpStatus} · ${check.result?.elapsedMs}ms${(check.result?.httpStatus || 0) >= 400 ? ' (사이트 응답 상태를 확인해 주세요)' : ''}`
-          : '로그인 정상 확인' : check.status === 'CANCELED' ? '테스트 중단' : browserCheckMessage(check.errorCode)}
+          : check.result?.sessionCaptured ? '직접 로그인 세션을 받았습니다. 설정을 저장하면 이 세션으로 수집·시험합니다.' : '로그인 정상 확인'
+        : check.status === 'CANCELED' ? '테스트 중단' : browserCheckMessage(check.errorCode, check.result?.blockedHost)}
     </p>
   }
   const save = async (event: FormEvent<HTMLFormElement>) => {
@@ -132,7 +146,7 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
       })
       const body = await response.json() as { setup?: Setup; message?: string }
       if (!response.ok || !body.setup) throw new Error(body.message || '준비 설정을 저장하지 못했습니다.')
-      setSetup(body.setup); setPassword(''); setSaved(true); setDirty(false)
+      setSetup(body.setup); setPassword(''); setSessionHeaders(''); setSessionState(''); setSaved(true); setDirty(false)
     } catch (failure) { setError(failure instanceof Error ? failure.message : '준비 설정 저장 실패') }
     finally { setSaving(false) }
   }
@@ -160,6 +174,7 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
           <label>화면 수집 시작 URL <input type="url" required maxLength={2048} value={setup.targetUrl}
             placeholder="https://test.example.com/dashboard" onChange={event => update('targetUrl', event.target.value)} /></label>
           <small>제품의 실제 http/https 주소를 입력하세요. 관리 서버나 PC의 IP를 바꿀 필요는 없습니다.</small>
+          <small>Vercel 공유 링크처럼 <code>?…</code>가 붙은 주소도 그대로 넣을 수 있습니다. 이 주소를 먼저 열어 접근 권한을 받은 뒤 로그인 페이지로 이동합니다.</small>
           <label className="playwright-confirmation"><input type="checkbox" checked={setup.testEnvironmentConfirmed}
             onChange={event => update('testEnvironmentConfirmed', event.target.checked)} />접속·로그인·화면 수집 권한이 있는 테스트 환경과 계정입니다.</label>
           <label className="playwright-confirmation"><input type="checkbox" checked={config.ignoreHTTPSErrors} disabled={tlsPolicyLoading} onChange={event => updateAutomation('ignoreHTTPSErrors',event.target.checked)} />이 시험 환경의 인증서 오류 허용</label>
@@ -182,12 +197,12 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
         <fieldset disabled={saving || checking}>
           <legend>2. 로그인 정보 · 로그인 테스트</legend>
           <label>로그인 방식 <select value={setup.loginMethod} onChange={event => {
-            update('loginMethod', event.target.value as LoginMethod); setPassword('')
+            update('loginMethod', event.target.value as LoginMethod); setPassword(''); setSessionHeaders(''); setSessionState('')
           }}>
             <option value="FORM_AUTO">아이디·비밀번호로 자동 로그인</option>
             <option value="BASIC_AUTH">HTTP Basic 인증 (브라우저 인증창)</option>
             <option value="NONE">로그인 없음</option>
-            <option value="SSO">SSO · MFA · CAPTCHA (추가 절차 필요)</option>
+            <option value="SSO">세션 로그인 (SSO · 2단계 인증 · 보안문자 · 직접 로그인)</option>
             <option value="MANUAL">사용자가 직접 로그인</option>
             <option value="OTHER">기타 로그인</option>
           </select></label>
@@ -217,12 +232,33 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
               <small>성공 URL 또는 요소를 기준으로 로그인 완료를 확인하도록 준비합니다. 여러 화면을 거치는 로그인 절차는 아래 메모에 적어 주세요.</small>
             </details>}
           </>}
-          {setup.loginMethod !== 'NONE' && <div><button type="button" className="quiet-button"
-            disabled={tlsPolicyLoading || !!tlsPolicyError || checks.CONNECTION?.status !== 'COMPLETED' || !automatic || !setup.automation.username.trim() || (!password && !setup.passwordConfigured)}
-            onClick={() => void runCheck('LOGIN')}>로그인 테스트</button></div>}
+          {sessionLogin && <>
+            <p>자동 로그인이 안 되는 제품(SSO·2단계 인증·보안문자, Vercel 보호 미리보기 등)은 로그인된 세션으로 접속합니다. 두 가지 중 편한 방법을 쓰세요.</p>
+            <ol className="playwright-session-steps">
+              <li><strong>직접 로그인해 세션 받기 (권장)</strong> — 위에서 "원격 PC에서 실행"을 켜고 실행 PC를 고른 뒤 아래 버튼을 누르세요. 그 PC에 브라우저 창이 열리면 평소처럼 로그인하고, 오른쪽 아래 <b>로그인 완료</b> 버튼을 누르면 허용 사이트의 쿠키·저장소만 받아 암호화해 둡니다.</li>
+              <li><strong>세션 직접 넣기</strong> — 요청 헤더(예: <code>x-vercel-protection-bypass: …</code>, <code>Authorization: Bearer …</code>, <code>Cookie: …</code>)나 브라우저 세션 JSON을 아래에 붙여 넣으세요.</li>
+            </ol>
+            <label>요청 헤더 (선택, 한 줄에 <code>이름: 값</code>)<textarea rows={3} maxLength={200000} autoComplete="off" spellCheck={false} value={sessionHeaders}
+              placeholder={setup.passwordConfigured ? '세션 저장됨 · 바꿀 때만 입력' : 'x-vercel-protection-bypass: 토큰\nCookie: session=…'}
+              onChange={event => { setSessionHeaders(event.target.value); setDirty(true); invalidate('LOGIN') }} /></label>
+            <label>브라우저 세션 JSON (선택, 쿠키 배열 또는 storageState)<textarea rows={3} maxLength={1000000} autoComplete="off" spellCheck={false} value={sessionState}
+              placeholder={'[{"name":"session","value":"…","domain":"test.example.com"}]'}
+              onChange={event => { setSessionState(event.target.value); setDirty(true); invalidate('LOGIN') }} /></label>
+            <small>세션은 비밀번호처럼 암호화해 저장하며 화면·문서 분석 결과에 나오지 않습니다. 세션이 만료되면 다시 받아 주세요.</small>
+          </>}
+          {setup.loginMethod !== 'NONE' && <div className="playwright-actions"><button type="button" className="quiet-button"
+            disabled={tlsPolicyLoading || !!tlsPolicyError || !connectionReady || !(automatic || sessionLogin)
+              || (automatic && !setup.automation.username.trim()) || (automatic && !password && !setup.passwordConfigured)
+              || (sessionLogin && !sessionHeaders.trim() && !sessionState.trim() && !setup.passwordConfigured)}
+            onClick={() => void runCheck('LOGIN')}>로그인 테스트</button>
+            {sessionLogin && <button type="button" className="quiet-button"
+              disabled={tlsPolicyLoading || !!tlsPolicyError || !connectionReady || mode !== 'REMOTE'}
+              title={mode !== 'REMOTE' ? '원격 PC에서 실행을 켜야 합니다. 그 PC에 브라우저 창이 열립니다.' : undefined}
+              onClick={() => void runCheck('LOGIN', true)}>원격 PC에서 직접 로그인해 세션 받기</button>}</div>}
+          {sessionLogin && mode !== 'REMOTE' && <small>직접 로그인은 원격 PC 실행기에서만 할 수 있습니다(서버에는 화면이 없습니다).</small>}
           {report('LOGIN')}
           {setup.loginMethod === 'NONE' && <p>로그인 없이 접속합니다. 연결 테스트 후 설정을 저장하면 수집할 수 있습니다.</p>}
-          {['SSO', 'MANUAL', 'OTHER'].includes(setup.loginMethod) && <p className="playwright-assisted">이 방식은 사용자 개입 또는 별도 인증 연동이 필요합니다. SSO·MFA·CAPTCHA 자동 통과는 제공하지 않습니다. 이 방식으로 저장하면 이전 비밀번호는 삭제됩니다.</p>}
+          {['MANUAL', 'OTHER'].includes(setup.loginMethod) && <p className="playwright-assisted">이 방식은 자동 수집을 지원하지 않습니다. SSO·2단계 인증·보안문자가 있는 제품은 "세션 로그인"을 고르세요. 이 방식으로 저장하면 이전 비밀번호는 삭제됩니다.</p>}
           {setup.loginMethod === 'NONE' && setup.passwordConfigured && <p>저장하면 기존 로그인 비밀번호를 삭제합니다.</p>}
           <label>추가 로그인 절차 (선택)<textarea rows={2} maxLength={2000} value={setup.loginInstructions}
             placeholder="예: 조직 선택 → 아이디 입력 → 비밀번호 입력. MFA는 담당자 확인 필요."
@@ -243,7 +279,7 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
           <label>추가 허용 사이트 (한 줄에 하나)<textarea rows={2} value={config.allowedOrigins.join('\n')} maxLength={40000}
             placeholder={'https://login.example.com\nhttps://admin.example.com:8443'}
             onChange={event => updateAutomation('allowedOrigins', event.target.value.split('\n'))} /></label>
-          <small>시작 URL의 사이트는 기본 포함합니다. 다른 로그인 사이트·관리 사이트는 주소와 포트만 추가하세요. URL에는 계정정보·query parameter·fragment를 넣지 마세요.</small>
+          <small>시작 URL의 사이트는 기본 포함합니다. 다른 로그인 사이트·관리 사이트는 주소와 포트만 추가하세요. 여기에는 계정정보·query parameter·fragment를 넣지 마세요.</small>
           <div className="playwright-grid">
             <label>포함 경로 (선택, 한 줄에 하나)<textarea rows={3} value={config.includePaths.join('\n')} maxLength={25000}
               placeholder={'/dashboard*\n/admin/*\n비워두면 허용 사이트 전체'} onChange={event => updateAutomation('includePaths', event.target.value.split('\n'))} /></label>
@@ -281,7 +317,7 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
       </form>}
       {loaded && <RemoteCrawlPanel ref={execution} submissionId={submissionId} memberId={memberId} mode={mode}
         onChecks={setChecks} onBusyChange={setChecking}
-        canStart={saved && !dirty && !setup.stale && !tlsPolicyLoading && !tlsPolicyError && checks.CONNECTION?.status === 'COMPLETED' && (setup.loginMethod === 'NONE' || checks.LOGIN?.status === 'COMPLETED')} />}
+        canStart={saved && !dirty && !setup.stale && !tlsPolicyLoading && !tlsPolicyError && connectionReady && (setup.loginMethod === 'NONE' || checks.LOGIN?.status === 'COMPLETED')} />}
     </>}
     {error && !loaded && <p className="error-copy" role="alert">{error} <button className="quiet-button"
       onClick={() => void load().catch((failure: Error) => setError(failure.message))}>다시 조회</button></p>}

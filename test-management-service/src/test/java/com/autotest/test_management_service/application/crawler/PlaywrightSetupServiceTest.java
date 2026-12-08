@@ -30,8 +30,8 @@ class PlaywrightSetupServiceTest {
     @Test void rejectsCredentialsTokensAndNonWebSchemesWithoutAccessingStorage() {
         var jdbc = mock(JdbcTemplate.class);
         var service = service(jdbc);
-        for (String url : new String[] { "javascript:alert(1)", "https://user:pass@example.test/",
-                "https://example.test/?token=secret", "https://example.test/#fragment" }) {
+        // Query strings and fragments are allowed (e.g. Vercel share links); only credentials and non-web schemes are refused.
+        for (String url : new String[] { "javascript:alert(1)", "https://user:pass@example.test/", "ftp://example.test/" }) {
             var error = assertThrows(ProductDescriptionException.class,
                     () -> service.save(java.util.UUID.randomUUID(), 1L, request(url, true)));
             assertEquals("PLAYWRIGHT_URL_INVALID", error.code());

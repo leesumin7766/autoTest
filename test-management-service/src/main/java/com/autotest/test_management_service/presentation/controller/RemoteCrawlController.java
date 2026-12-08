@@ -45,7 +45,7 @@ public class RemoteCrawlController {
         var session=wire.open(agent,action,timestamp,nonce,raw);
         Object result=switch(action) {
             case "heartbeat" -> { service.seen(agent); yield Map.of("accepted",true); }
-            case "claim" -> service.claim(agent,hasCapability(session.body(),"crawl-resume-v1"),hasCapability(session.body(),"crawl-targeted-retry-v1"));
+            case "claim" -> service.claim(agent,hasCapability(session.body(),"crawl-resume-v1"),hasCapability(session.body(),"crawl-targeted-retry-v1"),hasCapability(session.body(),"crawl-session-v1"));
             case "event" -> service.worker(agent,session.body());
             default -> throw new ProductDescriptionException(HttpStatus.BAD_REQUEST,"AGENT_ACTION_INVALID","지원하지 않는 실행기 요청입니다.");
         };

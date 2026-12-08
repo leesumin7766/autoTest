@@ -34,7 +34,7 @@ public class RemoteCrawlService {
     private final LocalCrawlDispatcher local;
     private static final Set<String> FAILURES=Set.of("LOGIN_FAILED","LOGIN_CONFIRMATION_REQUIRED","LOGIN_METHOD_UNSUPPORTED",
             "TARGET_UNREACHABLE","CERTIFICATE_ERROR","CRAWL_FAILED","AGENT_DISCONNECTED","CAPTURE_TOO_LARGE",
-            "LOGIN_NOT_CONFIRMED","LOCAL_RUNNER_UNAVAILABLE","CONNECTION_SCOPE_BLOCKED","PAGE_LOAD_TIMEOUT","CRAWL_LANGUAGE_RESTART_REQUIRED");
+            "LOGIN_NOT_CONFIRMED","LOCAL_RUNNER_UNAVAILABLE","CONNECTION_SCOPE_BLOCKED","PAGE_LOAD_TIMEOUT","CRAWL_LANGUAGE_RESTART_REQUIRED","SESSION_EXPIRED","SESSION_CAPTURE_CANCELED");
     public RemoteCrawlService(JdbcTemplate jdbc,ObjectMapper mapper,PlaywrightSetupService setups,
             PlaywrightCredentialCipher cipher,SubmissionRepository submissions,PlatformTransactionManager manager,LocalCrawlDispatcher local) {
         this.jdbc=jdbc; this.mapper=mapper; this.setups=setups; this.cipher=cipher; this.submissions=submissions;
@@ -147,11 +147,15 @@ public class RemoteCrawlService {
                 var prepared="CRAWL".equals(purpose)?null:setups.prepareCheck(submission,member,draft,"CONNECTION".equals(purpose));
                 var setup=prepared==null?setups.get(submission,member):prepared.setup();
                 if(setup==null || setup.stale()) throw error(HttpStatus.CONFLICT,"SETUP_REQUIRED","접속 설정을 먼저 저장해 주세요.");
-                if(!Set.of("NONE","FORM_AUTO","BASIC_AUTH").contains(setup.loginMethod()))
-                    throw error(HttpStatus.CONFLICT,"LOGIN_METHOD_UNSUPPORTED","현재 자동 실행은 일반 로그인·Basic 인증·로그인 없음만 지원합니다.");
+                if(!Set.of("NONE","FORM_AUTO","BASIC_AUTH","SSO").contains(setup.loginMethod()))
+                    throw error(HttpStatus.CONFLICT,"LOGIN_METHOD_UNSUPPORTED","현재 자동 실행은 일반 로그인·Basic 인증·세션 로그인·로그인 없음만 지원합니다.");
+                boolean capture=prepared!=null&&prepared.captureSession();
+                if(capture&&(!"LOGIN".equals(purpose)||!"REMOTE".equals(executionMode)))
+                    throw error(HttpStatus.BAD_REQUEST,"SESSION_CAPTURE_REMOTE_ONLY","직접 로그인은 원격 PC 실행기에서만 할 수 있습니다. 그 PC에 브라우저 창이 열립니다.");
                 String password=prepared==null?jdbc.queryForObject("SELECT password_ciphertext FROM playwright_crawl_setups WHERE submission_id=?",String.class,submission):prepared.passwordCiphertext();
-                if(!"NONE".equals(setup.loginMethod()) && password==null) throw error(HttpStatus.CONFLICT,"PLAYWRIGHT_PASSWORD_REQUIRED","로그인 비밀번호를 저장해 주세요.");
+                if(!"NONE".equals(setup.loginMethod()) && password==null && !capture) throw error(HttpStatus.CONFLICT,"PLAYWRIGHT_PASSWORD_REQUIRED","로그인 비밀번호를 저장해 주세요.");
                 ObjectNode snapshot=(ObjectNode)mapper.valueToTree(setup);ObjectNode continuation=null;
+                if(capture)snapshot.put("captureSession",true);
                 if(resume!=null){
                     var originals=jdbc.query("SELECT setup_snapshot::text,document_digest,status,page_count,screenshot_bytes,updated_at,crawl_result::text,created_at FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND member_id=? AND purpose='CRAWL' FOR UPDATE",(rs,n)->{
                         var value=mapper.createObjectNode();value.set("setup",parse(rs.getString(1)));value.put("digest",rs.getString(2).trim()).put("status",rs.getString(3)).put("count",rs.getInt(4)).put("bytes",rs.getLong(5));value.put("createdAt",rs.getTimestamp(8).toInstant().toString()).put("updatedAt",rs.getTimestamp(6).toInstant().toString());value.set("crawlResult",rs.getString(7)==null?mapper.createObjectNode():parse(rs.getString(7)));return value;
@@ -275,13 +279,17 @@ public class RemoteCrawlService {
     public ObjectNode claim(UUID agent,boolean supportsResume) {
         return claim(agent,supportsResume,false);
     }
-    public ObjectNode claim(UUID agent,boolean supportsResume,boolean supportsRetry) {
+    public ObjectNode claim(UUID agent,boolean supportsResume,boolean supportsRetry) {return claim(agent,supportsResume,supportsRetry,false);}
+    public ObjectNode claim(UUID agent,boolean supportsResume,boolean supportsRetry,boolean supportsSession) {
         seen(agent); recover();
         return tx.execute(status->{
             var rows=jdbc.query("SELECT job_id,submission_id,member_id,document_digest,setup_snapshot::text,password_ciphertext,purpose FROM playwright_crawl_jobs WHERE agent_id=? AND status='QUEUED' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED",
                     (rs,n)->new Pending(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getLong(3),rs.getString(4).trim(),rs.getString(5),rs.getString(6),rs.getString(7)),agent);
             if(rows.isEmpty()) return mapper.createObjectNode();
             var pending=rows.getFirst();
+            if("SSO".equals(parse(pending.snapshot()).path("loginMethod").asText())&&!supportsSession){
+                jdbc.update("UPDATE playwright_crawl_jobs SET status='FAILED',error_code='AGENT_UPDATE_REQUIRED',password_ciphertext=NULL,updated_at=now() WHERE job_id=?",pending.id());return mapper.createObjectNode();
+            }
             if(parse(pending.snapshot()).has("retrySelection")&&!supportsRetry){
                 jdbc.update("UPDATE playwright_crawl_jobs SET status='FAILED',error_code='AGENT_UPDATE_REQUIRED',password_ciphertext=NULL,updated_at=now() WHERE job_id=?",pending.id());return mapper.createObjectNode();
             }
@@ -300,7 +308,11 @@ public class RemoteCrawlService {
             }
             UUID token=UUID.randomUUID();
             ObjectNode payload=(ObjectNode)parse(job.snapshot());
-            if(job.password()!=null) payload.put("password",cipher.decrypt(job.submission(),job.password()));
+            if(job.password()!=null){
+                String secret=cipher.decrypt(job.submission(),job.password());
+                // 세션 로그인은 요청 헤더·브라우저 세션(JSON)을 넘긴다
+                if("SSO".equals(payload.path("loginMethod").asText()))payload.set("session",parse(secret));else payload.put("password",secret);
+            }
             payload.put("jobId",job.id().toString());payload.put("claimToken",token.toString());
             payload.put("purpose",job.purpose());
             if("CRAWL".equals(job.purpose())){
@@ -333,12 +345,26 @@ public class RemoteCrawlService {
             else if("complete".equals(event)) {
                 if(!"CRAWL".equals(active.purpose())) {
                     JsonNode source=body.path("result");ObjectNode result=mapper.createObjectNode();
-                    result.put("httpStatus",source.path("httpStatus").asInt()); result.put("elapsedMs",Math.max(0,Math.min(120000,source.path("elapsedMs").asInt())));
+                    result.put("httpStatus",source.path("httpStatus").asInt()); result.put("elapsedMs",Math.max(0,Math.min(900000,source.path("elapsedMs").asInt())));
                     result.put("loginVerified","LOGIN".equals(active.purpose()) && source.path("loginVerified").asBoolean());
                     int http=result.path("httpStatus").asInt();
                     boolean verified="CONNECTION".equals(active.purpose()) ? http>=100 && http<=599 : result.path("loginVerified").asBoolean() && http>=200 && http<400;
-                    jdbc.update("UPDATE playwright_crawl_jobs SET status=?,error_code=?,check_result=?::jsonb,password_ciphertext=NULL,updated_at=now() WHERE job_id=?",
-                            verified?"COMPLETED":"FAILED",verified?null:"LOGIN_NOT_CONFIRMED",json(result),job);
+                    String captured=null;
+                    if(verified&&"LOGIN".equals(active.purpose())&&active.setup().path("captureSession").asBoolean()){
+                        // 원격 PC에서 직접 로그인해 받은 세션: 암호화해 이 작업 행에 두고, 세션 로그인 설정이 있으면 바로 바꿔 넣는다
+                        UUID owner=jdbc.queryForObject("SELECT submission_id FROM playwright_crawl_jobs WHERE job_id=?",UUID.class,job);
+                        String session;
+                        try{session=SessionSecret.normalize(mapper,json(source.path("session")));}catch(ProductDescriptionException invalid){session=null;}
+                        if(session==null){verified=false;}
+                        else{
+                            captured=cipher.encrypt(owner,session);result.put("sessionCaptured",true);
+                            String origin=CrawlAutomation.origin(active.setup().path("targetUrl").asText());
+                            for(var row:jdbc.queryForList("SELECT target_url FROM playwright_crawl_setups WHERE submission_id=? AND login_method='SSO'",String.class,owner))
+                                if(origin.equals(CrawlAutomation.origin(row)))jdbc.update("UPDATE playwright_crawl_setups SET password_ciphertext=?,updated_at=now() WHERE submission_id=?",captured,owner);
+                        }
+                    }
+                    jdbc.update("UPDATE playwright_crawl_jobs SET status=?,error_code=?,check_result=?::jsonb,password_ciphertext=?,updated_at=now() WHERE job_id=?",
+                            verified?"COMPLETED":"FAILED",verified?null:"LOGIN_NOT_CONFIRMED",json(result),captured,job);
                 } else {
                 String reason=body.path("stopReason").asText("DONE");
                 if(!Set.of("DONE","PAGE_LIMIT","DEPTH_LIMIT","TIME_LIMIT","STORAGE_LIMIT").contains(reason)) reason="DONE";
@@ -361,7 +387,10 @@ public class RemoteCrawlService {
                 }
             } else if("failed".equals(event)) {
                 String code=body.path("errorCode").asText();
-                jdbc.update("UPDATE playwright_crawl_jobs SET status='FAILED',error_code=?,password_ciphertext=NULL,updated_at=now() WHERE job_id=?",FAILURES.contains(code)?code:"CRAWL_FAILED",job);
+                // 다른 사이트로 넘어가 막혔으면 그 사이트 이름(호스트)만 남긴다(예: vercel.com 로그인, 회사 SSO)
+                String host=body.path("blockedHost").asText("");
+                ObjectNode detail=host.matches("[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?")?mapper.createObjectNode().put("blockedHost",host.toLowerCase(java.util.Locale.ROOT)):null;
+                jdbc.update("UPDATE playwright_crawl_jobs SET status='FAILED',error_code=?,check_result=COALESCE(?::jsonb,check_result),password_ciphertext=NULL,updated_at=now() WHERE job_id=?",FAILURES.contains(code)?code:"CRAWL_FAILED",detail==null?null:json(detail),job);
             } else if(!"heartbeat".equals(event)) throw error(HttpStatus.BAD_REQUEST,"CRAWL_EVENT_INVALID","지원하지 않는 수집 이벤트입니다.");
             var incoming=body.path("progress");
             if(incoming.isObject()&&Set.of("CONNECTING","LOGIN","LANGUAGE","DISCOVERING","NAVIGATING","LOADING","CAPTURING").contains(incoming.path("stage").asText())){

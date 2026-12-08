@@ -3,7 +3,9 @@ const { request } = require('./protocol');
 const { crawl } = require('./engine');
 const { probe } = require('./probe');
 const safeErrors = new Set(['LOGIN_FAILED', 'LOGIN_CONFIRMATION_REQUIRED', 'LOGIN_METHOD_UNSUPPORTED',
-  'TARGET_UNREACHABLE', 'CERTIFICATE_ERROR', 'CAPTURE_TOO_LARGE', 'AGENT_DISCONNECTED', 'LOGIN_NOT_CONFIRMED', 'CONNECTION_SCOPE_BLOCKED', 'PAGE_LOAD_TIMEOUT']);
+  'TARGET_UNREACHABLE', 'CERTIFICATE_ERROR', 'CAPTURE_TOO_LARGE', 'AGENT_DISCONNECTED', 'LOGIN_NOT_CONFIRMED', 'CONNECTION_SCOPE_BLOCKED', 'PAGE_LOAD_TIMEOUT',
+  'SESSION_EXPIRED', 'SESSION_CAPTURE_CANCELED']);
+const hostPattern = /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i;
 
 async function runJob(config, job, dependencies = {}) {
   const send = dependencies.request || request;
@@ -33,10 +35,11 @@ async function runJob(config, job, dependencies = {}) {
     const category=/context.*destroy|cannot find context|frame.*detach|while navigating/i.test(error.message||'')?'SCREEN_CONTEXT_CHANGED':safeErrors.has(error.message)?error.message:'UNCLASSIFIED';
     console.warn('Crawl execution failed',category, /^[A-Za-z]+Error$/.test(error.name || '') ? error.name : 'Error', locations.join(','));
     if (error.message !== 'CRAWL_LEASE_LOST')
-      await event({ event: 'failed', errorCode: safeErrors.has(error.message) ? error.message : 'CRAWL_FAILED' }).catch(() => {});
+      await event({ event: 'failed', errorCode: safeErrors.has(error.message) ? error.message : 'CRAWL_FAILED',
+        ...(hostPattern.test(error.blockedHost || '') ? { blockedHost: error.blockedHost } : {}) }).catch(() => {});
   } finally {
     clearInterval(heartbeat); controller.abort();
-    delete job.password;
+    delete job.password; delete job.session;
   }
 }
 async function main() {
@@ -52,7 +55,7 @@ async function main() {
     try {
       await request(config, 'heartbeat');
       if (!reported) { console.log('관리 서버 연결 완료 · 작업 대기'); reported = true; }
-      const job = await request(config, 'claim', {capabilities:['crawl-resume-v1','crawl-progress-v1','crawl-targeted-retry-v1']});
+      const job = await request(config, 'claim', {capabilities:['crawl-resume-v1','crawl-progress-v1','crawl-targeted-retry-v1','crawl-session-v1']});
       if (job.jobId) { console.log('화면 수집 시작'); await runJob(config, job); console.log('작업 종료 · 다음 작업 대기'); }
     } catch { if (reported) console.log('서버 연결 확인 중 · 자동 재시도'); reported = false; }
     await new Promise(resolve => setTimeout(resolve, 5000));

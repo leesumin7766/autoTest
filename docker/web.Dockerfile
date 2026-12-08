@@ -17,7 +17,7 @@ COPY crawler-service/remote-agent/agent.js crawler-service/remote-agent/engine.j
      crawler-service/remote-agent/navigation.js crawler-service/remote-agent/language.js \
      crawler-service/remote-agent/retry.js crawler-service/remote-agent/probe.js \
      crawler-service/remote-agent/protocol.js crawler-service/remote-agent/Install.ps1 \
-     crawler-service/remote-agent/Start-Agent.ps1 remote-agent/
+     crawler-service/remote-agent/session.js crawler-service/remote-agent/Start-Agent.ps1 remote-agent/
 COPY docs/REMOTE_CRAWL_AGENT.md README.md
 RUN zip -r -X /autotest-crawl-agent.zip .
 

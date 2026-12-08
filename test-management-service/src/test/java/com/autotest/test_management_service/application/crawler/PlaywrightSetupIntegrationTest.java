@@ -331,6 +331,64 @@ class PlaywrightSetupIntegrationTest {
         var again=assertThrows(RuntimeException.class,()->remote.start(id,8101,null,"LOCAL","CRAWL",null));
         assertFalse(again.getMessage()!=null&&again.getMessage().contains("기존 작업"));
     }
+    ObjectNode sessionRequest(String secret) {
+        ObjectNode body = request(); body.put("loginMethod", "SSO"); body.put("password", secret);
+        body.put("targetUrl", "https://test.example/?_vercel_share=abc123");
+        ((ObjectNode) body.get("automation")).put("username", "").put("loginUrl", "");
+        return body;
+    }
+
+    @Test void sessionLoginStoresNormalizedHeadersAndSendsThemOnlyToSessionCapableAgents() throws Exception {
+        save(sessionRequest("{\"headers\":{\"x-vercel-protection-bypass\":\"bypass-secret\",\"Host\":\"evil\"}}"));
+        String stored=cipher.decrypt(id,jdbc.queryForObject("SELECT password_ciphertext FROM playwright_crawl_setups WHERE submission_id=?",String.class,id));
+        assertFalse(stored.contains("evil"));
+        assertTrue(stored.contains("bypass-secret"));
+        var agent=onlineAgent();
+        var saved=sessionRequest(""); saved.remove("password");
+        var draft=mapper.treeToValue(saved,PlaywrightSetupService.SetupRequest.class); // empty secret: the saved session is used
+        remote.start(id,8101,agent.agent().agentId(),"REMOTE","LOGIN",draft);
+        // An agent without crawl-session-v1 cannot run it.
+        assertTrue(channel(agent,"claim",mapper.createObjectNode(),200).isEmpty());
+        assertEquals("AGENT_UPDATE_REQUIRED",jdbc.queryForObject("SELECT error_code FROM playwright_crawl_jobs WHERE submission_id=? AND purpose='LOGIN'",String.class,id));
+        remote.start(id,8101,agent.agent().agentId(),"REMOTE","LOGIN",draft);
+        var claim=mapper.createObjectNode(); claim.putArray("capabilities").add("crawl-session-v1");
+        var payload=channel(agent,"claim",claim,200);
+        assertEquals("bypass-secret",payload.path("session").path("headers").path("x-vercel-protection-bypass").asText());
+        assertFalse(payload.has("password"));
+        assertEquals("https://test.example/?_vercel_share=abc123",payload.path("targetUrl").asText());
+        var failed=mapper.createObjectNode().put("event","failed").put("jobId",payload.path("jobId").asText()).put("claimToken",payload.path("claimToken").asText())
+                .put("errorCode","SESSION_EXPIRED").put("blockedHost","vercel.com");
+        channel(agent,"event",failed,200);
+        var row=jdbc.queryForMap("SELECT error_code,check_result::text AS result FROM playwright_crawl_jobs WHERE job_id=?::uuid",payload.path("jobId").asText());
+        assertEquals("SESSION_EXPIRED",row.get("error_code"));
+        assertTrue(String.valueOf(row.get("result")).contains("vercel.com"));
+    }
+
+    @Test void interactiveCaptureRunsOnlyOnRemotePcAndStoresTheCapturedSession() throws Exception {
+        var draft=mapper.treeToValue(sessionRequest("{\"capture\":true}"),PlaywrightSetupService.SetupRequest.class);
+        var local=assertThrows(com.autotest.test_management_service.application.productdescription.ProductDescriptionException.class,
+                ()->remote.start(id,8101,null,"LOCAL","LOGIN",draft));
+        assertEquals("SESSION_CAPTURE_REMOTE_ONLY",local.code());
+        var agent=onlineAgent();
+        remote.start(id,8101,agent.agent().agentId(),"REMOTE","LOGIN",draft);
+        var claim=mapper.createObjectNode(); claim.putArray("capabilities").add("crawl-session-v1");
+        var payload=channel(agent,"claim",claim,200);
+        assertTrue(payload.path("captureSession").asBoolean());
+        assertFalse(payload.has("session")); assertFalse(payload.has("password"));
+        var done=mapper.createObjectNode().put("event","complete").put("jobId",payload.path("jobId").asText()).put("claimToken",payload.path("claimToken").asText());
+        var result=done.putObject("result").put("httpStatus",200).put("loginVerified",true).put("elapsedMs",200000);
+        result.putObject("session").putArray("cookies").addObject().put("name","sid").put("value","captured-cookie").put("domain","test.example");
+        channel(agent,"event",done,200);
+        var check=remote.status(id,8101).path("checks").path("LOGIN");
+        assertEquals("COMPLETED",check.path("status").asText());
+        assertTrue(check.path("result").path("sessionCaptured").asBoolean());
+        assertFalse(remote.status(id,8101).toString().contains("captured-cookie"));
+        // Saving the session-login setup without typing anything attaches the captured session.
+        var body=sessionRequest(""); body.remove("password");
+        save(body);
+        String stored=cipher.decrypt(id,jdbc.queryForObject("SELECT password_ciphertext FROM playwright_crawl_setups WHERE submission_id=?",String.class,id));
+        assertTrue(stored.contains("captured-cookie"));
+    }
     @Test void connectionCheckNeedsOnlyUrlAndUsesLocalRunnerWithoutRegisteringAgent() throws Exception {
         var draft=new PlaywrightSetupService.SetupRequest("https://test.example/login","NONE","","","","",true);
         var status=remote.start(id,8101,null,"LOCAL","CONNECTION",draft);

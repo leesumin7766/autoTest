@@ -45,6 +45,7 @@
 - **순서**: Test Connection(접속만 확인) → 로그인 테스트 → 화면 수집.
 - **실행 위치**: 이 서버의 Playwright가 기본이다. 고객 PC에서만 열리는 사이트는 원격 실행기를 쓴다.
 - **위험 동작**: 메뉴를 클릭하며 화면·메뉴 경로·캡처를 모은다. 삭제·관리 접근처럼 위험한 동작은 하지 않는다.
+- **막히는 제품**: query 가 붙은 주소(Vercel 공유 링크 등)는 그대로 넣는다. SSO·2단계 인증·보안문자는 "세션 로그인"으로 저장한 세션을 쓰거나, 원격 PC에서 직접 로그인해 세션을 받는다.
 - 자세히: [REMOTE_CRAWL_AGENT.md](REMOTE_CRAWL_AGENT.md), [PLAYWRIGHT_CRAWL_IMPROVEMENTS.md](PLAYWRIGHT_CRAWL_IMPROVEMENTS.md), [TARGETED_CRAWL_RETRY.md](TARGETED_CRAWL_RETRY.md)
 
 ### 03 메뉴트리

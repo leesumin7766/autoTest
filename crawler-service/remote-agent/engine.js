@@ -36,9 +36,25 @@ async function visible(locator) {
   return null;
 }
 function failure(code) { return new Error(code); }
+const authPath = /\/(auth|oauth2?|login|signin|sign-in|sign_in|signon|sso|authenticate|authentication|sessions?|token)(\/|$)/i;
+/**
+ * A write request allowed while logging in: login form actions, auth-looking paths (SPA logins post JSON to
+ * /api/auth, /oauth/token ...), or any write sent by the login page itself. Pages reached after login are not covered.
+ */
+function loginRequest(request, authPosts, origins) {
+  if (!['POST', 'PUT', 'PATCH'].includes(request.method())) return false;
+  const url = new URL(request.url());
+  if (!origins.has(url.origin) || dangerous.test(url.pathname)) return false;
+  if (authPosts.has(url.pathname) || authPath.test(url.pathname)) return true;
+  try { const page = new URL(request.frame().url()); return origins.has(page.origin) && authPosts.has(page.pathname); } catch { return false; }
+}
 
 async function login(page, job, authPosts, beforeCredentials, onAction = () => {}, beforePassword) {
   const options = job.automation;
+  // Protected previews (Vercel share links, signed entry URLs) set an access cookie on the entry URL.
+  // Open it first so a separate login URL is reachable afterwards.
+  if (options.loginUrl && options.loginUrl !== job.targetUrl && new URL(job.targetUrl).search)
+    await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
   await page.goto(options.loginUrl || job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
   const loginPageUrl = page.url();
   const usernameCandidates = page.locator(options.usernameSelector
@@ -93,4 +109,4 @@ async function login(page, job, authPosts, beforeCredentials, onAction = () => {
 }
 
 async function crawl(job, dependencies) { return require('./walker').crawl(job, dependencies); }
-module.exports = { crawl, scope, normalizedUrl, glob, login, visible, dangerous };
+module.exports = { crawl, scope, normalizedUrl, glob, login, visible, dangerous, loginRequest };

@@ -227,7 +227,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=judge_with_jev, t
             response = await client.post(crawler + '/api/v1/tc-browser/open', json={'targetUrl': request.targetUrl, 'setup': request.setup, 'password': request.password, 'allowMutation':False if prepared_read else request.allowMutation,'initialEntry':request.initialEntry,'testRuleId':request.cases[0].get('ruleId'),**({'runId':request.runId,'attempt':request.attempt} if check_active else {})})
             if response.status_code == 422:
                 code = response.json().get('code', '')
-                if code in {'EXECUTION_SCREEN_NOT_READY','EXECUTION_TLS_UNTRUSTED', 'EXECUTION_LOGIN_UNSUPPORTED', 'EXECUTION_PASSWORD_REQUIRED', 'EXECUTION_TARGET_UNREACHABLE', 'EXECUTION_OPEN_FAILED','EXECUTION_AUTH_START_NOT_CONFIRMED'}:
+                if code in {'EXECUTION_SCREEN_NOT_READY','EXECUTION_TLS_UNTRUSTED', 'EXECUTION_LOGIN_UNSUPPORTED', 'EXECUTION_PASSWORD_REQUIRED', 'EXECUTION_TARGET_UNREACHABLE', 'EXECUTION_OPEN_FAILED','EXECUTION_AUTH_START_NOT_CONFIRMED','EXECUTION_SESSION_EXPIRED'}:
                     raise RuntimeError(code)
             response.raise_for_status(); opened = response.json(); session = opened['sessionId']; observation = opened['observation']
             if request.initialEntry and not observation.get('entryState',{}).get('initialScreenReady',observation.get('entryState',{}).get('atInitialUrl')):

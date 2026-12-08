@@ -14,7 +14,7 @@ export function ExecutionConnectionTest({ submissionId, memberId, targetUrl, ign
   const [confirmed, setConfirmed] = useState(false), [busy, setBusy] = useState(false)
   const [check, setCheck] = useState<BrowserCheck | null>(null), [error, setError] = useState('')
   const [issued, setIssued] = useState<{ id: string; purpose: 'CONNECTION' | 'LOGIN' } | null>(null)
-  const [loginRequired,setLoginRequired]=useState(false),[loginMethod,setLoginMethod]=useState<'FORM_AUTO'|'BASIC_AUTH'>('FORM_AUTO')
+  const [loginRequired,setLoginRequired]=useState(false),[loginMethod,setLoginMethod]=useState<'FORM_AUTO'|'BASIC_AUTH'|'SSO'>('FORM_AUTO')
   const [automation,setAutomation]=useState<Automation>({...automationDefaults}),[password,setPassword]=useState('')
   const [saved,setSaved]=useState<Setup|null>(null),[setupLoading,setSetupLoading]=useState(false),[savedSuccessfully,setSavedSuccessfully]=useState(false)
   const pendingDraft=useRef<Record<string,unknown>|null>(null)
@@ -99,7 +99,7 @@ export function ExecutionConnectionTest({ submissionId, memberId, targetUrl, ign
       configVersion.current=body.configVersion||''
       const setup=body.setup as Setup|null
       let matches=false;try{matches=!!setup&&new URL(setup.targetUrl).origin===new URL(targetUrl).origin}catch{ /* URL is being edited. */ }
-      if(matches&&setup){setSaved(setup);setAutomation({...automationDefaults,...setup.automation});setLoginRequired(['FORM_AUTO','BASIC_AUTH'].includes(setup.loginMethod));setLoginMethod(setup.loginMethod==='BASIC_AUTH'?'BASIC_AUTH':'FORM_AUTO')}
+      if(matches&&setup){setSaved(setup);setAutomation({...automationDefaults,...setup.automation});setLoginRequired(['FORM_AUTO','BASIC_AUTH','SSO'].includes(setup.loginMethod));setLoginMethod(setup.loginMethod==='BASIC_AUTH'||setup.loginMethod==='SSO'?setup.loginMethod:'FORM_AUTO')}
       else{setSaved(null);setAutomation({...automationDefaults});setLoginRequired(false)}
     }).catch(failure=>setError(failure.message)).finally(()=>setSetupLoading(false))
   }
@@ -114,19 +114,20 @@ export function ExecutionConnectionTest({ submissionId, memberId, targetUrl, ign
       <label className="playwright-confirmation"><input type="checkbox" checked={tlsAllowed} disabled={busy || policyLoading} onChange={e=>{setTlsAllowed(e.target.checked);setCheck(null);setError('')}} />이 시험 환경의 인증서 오류 허용</label>
       <label className="playwright-confirmation"><input type="checkbox" checked={loginRequired} disabled={busy||setupLoading} onChange={e=>{setLoginRequired(e.target.checked);invalidate()}} />로그인 필요</label>
       {loginRequired&&<fieldset disabled={busy||setupLoading}>
-        <label className="tc-field">로그인 방식<select value={loginMethod} onChange={e=>{setLoginMethod(e.target.value as 'FORM_AUTO'|'BASIC_AUTH');invalidate()}}><option value="FORM_AUTO">일반 로그인</option><option value="BASIC_AUTH">Basic 인증</option></select></label>
+        <label className="tc-field">로그인 방식<select value={loginMethod} onChange={e=>{setLoginMethod(e.target.value as 'FORM_AUTO'|'BASIC_AUTH'|'SSO');invalidate()}}><option value="FORM_AUTO">일반 로그인</option><option value="BASIC_AUTH">Basic 인증</option>{saved?.loginMethod==='SSO'&&<option value="SSO">세션 로그인 (화면 수집에서 저장한 세션)</option>}</select></label>
+        {loginMethod==='SSO'?<p>화면 수집 탭에 저장한 세션(요청 헤더·쿠키)으로 접속합니다. 세션을 바꾸려면 화면 수집 탭에서 다시 받으세요.</p>:<>
         <label className="tc-field">아이디<input autoComplete="off" value={automation.username} onChange={e=>{setAutomation(a=>({...a,username:e.target.value}));invalidate()}} /></label>
-        <label className="tc-field">비밀번호<input type="password" autoComplete="new-password" value={password} placeholder={saved?.passwordConfigured?'저장된 비밀번호 사용 · 변경할 때만 입력':''} onChange={e=>{setPassword(e.target.value);invalidate()}} /></label>
+        <label className="tc-field">비밀번호<input type="password" autoComplete="new-password" value={password} placeholder={saved?.passwordConfigured?'저장된 비밀번호 사용 · 변경할 때만 입력':''} onChange={e=>{setPassword(e.target.value);invalidate()}} /></label></>}
         {loginMethod==='FORM_AUTO'&&<details><summary>고급 로그인 설정</summary>{([['loginUrl','로그인 URL'],['successUrl','로그인 성공 URL'],['usernameSelector','아이디 입력칸 선택자'],['passwordSelector','비밀번호 입력칸 선택자'],['submitSelector','로그인 버튼 선택자'],['successSelector','로그인 성공 확인 요소']] as const).map(([key,label])=><label className="tc-field" key={key}>{label}<input value={automation[key]} onChange={e=>{setAutomation(a=>({...a,[key]:e.target.value}));invalidate()}} /></label>)}</details>}
       </fieldset>}
       <label className="tc-field">실행 위치<select value={mode} disabled={busy} onChange={e => setMode(e.target.value as 'LOCAL' | 'REMOTE')}><option value="LOCAL">현재 서버</option><option value="REMOTE">원격 실행 PC</option></select></label>
       {mode === 'REMOTE' && <><label className="tc-field">실행 PC<select value={agent} disabled={busy} onChange={e => setAgent(e.target.value)}><option value="">실행 PC 선택</option>{agents.map(item => <option key={item.agentId} value={item.agentId} disabled={!item.online || item.busy}>{item.name} · {item.online ? item.busy ? '작업 중' : '연결됨' : '연결 안 됨'}</option>)}</select></label><p>실행 PC 등록과 설치는 화면 수집 탭에서 진행해주세요.</p></>}
       <label className="playwright-confirmation"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />접속 권한이 있는 시험 환경입니다.</label>
-      <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy || policyLoading || setupLoading || !confirmed || !targetUrl.trim() || (loginRequired&&(!automation.username.trim()||(!password&&!saved?.passwordConfigured))) || (mode === 'REMOTE' && !agents.some(item => item.agentId === agent && item.online && !item.busy))} onClick={() => void start()}>{busy ? '연결 테스트 중…' : '연결 테스트 시작'}</button></div>
+      <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy || policyLoading || setupLoading || !confirmed || !targetUrl.trim() || (loginRequired&&loginMethod!=='SSO'&&(!automation.username.trim()||(!password&&!saved?.passwordConfigured)))||(loginRequired&&loginMethod==='SSO'&&!saved?.passwordConfigured) || (mode === 'REMOTE' && !agents.some(item => item.agentId === agent && item.online && !item.busy))} onClick={() => void start()}>{busy ? '연결 테스트 중…' : '연결 테스트 시작'}</button></div>
       {busy && <p role="status"><span className="spinner" /> {check?.status === 'QUEUED' ? '실행 대기 중…' : 'Playwright로 접속을 확인하고 있습니다…'}</p>}
       {success && <p className="connection-success" role="status">{loginRequired?'연결·로그인 성공':'연결 성공'} · {check!.agentName} · HTTP {check!.result?.httpStatus} · {check!.result?.elapsedMs}ms · 시험 접속 설정 저장 완료</p>}
       {check?.status === 'COMPLETED' && !success && <p role="status">HTTP {check.result?.httpStatus} 응답입니다. 대상 주소와 접근 권한을 확인해주세요.</p>}
-      {check?.status === 'FAILED' && <p role="alert" className="error-copy">{browserCheckMessage(check.errorCode)}</p>}
+      {check?.status === 'FAILED' && <p role="alert" className="error-copy">{browserCheckMessage(check.errorCode,check.result?.blockedHost)}</p>}
       {check?.status === 'CANCELED' && <p role="status">연결 테스트가 중단되었습니다.</p>}
       {error && <p role="alert" className="error-copy">{error}</p>}
     </dialog>
