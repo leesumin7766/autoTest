@@ -44,6 +44,7 @@ class DefectReviewIntegrationTest {
     static volatile String resultFingerprint=FINGERPRINT;
     static volatile String lastSubmit="";          // 마지막 배치 제출 본문(맥락 확인용)
     static volatile String lastEol="";             // 마지막 지원 종료 검사 본문
+    static volatile String resultChecklist="[]";   // 결과의 체크리스트 판정표
     static {
         try {
             processor=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
@@ -72,7 +73,7 @@ class DefectReviewIntegrationTest {
                     body="{\"candidates\":[{\"id\":\"c-cand-1\",\"type\":\"CLAUDE\",\"source\":\"CLAUDE\",\"criterionId\":\"D-DOC-16\",\"targets\":[\"[사용자취급설명서 M-1]\"],"
                         +"\"title\":\"오탈자 후보\",\"description\":\"설명\",\"evidence\":{\"document\":[{\"role\":\"MANUAL\",\"blockId\":\"M-1\",\"quote\":\"로그인 화면에서\"}],\"screens\":[],\"execution\":[],\"documents\":[]},"
                         +"\"typo\":null,\"coverage\":null,\"uncertainty\":null,\"status\":\"NEEDS_REVIEW\"}],\"unverified\":[],\"failures\":"+failures+","
-                        +"\"usage\":{\"input\":1,\"cacheRead\":0,\"cacheWrite\":0,\"output\":1},\"model\":\"claude-test\",\"fingerprint\":\""+resultFingerprint+"\"}";
+                        +"\"usage\":{\"input\":1,\"cacheRead\":0,\"cacheWrite\":0,\"output\":1},\"checklist\":"+resultChecklist+",\"model\":\"claude-test\",\"fingerprint\":\""+resultFingerprint+"\"}";
                 }
                 else if(path.startsWith("/defect-reviews/batches/")) body="{\"status\":\""+(batchEnded?"ended":"in_progress")+"\",\"counts\":{}}";
                 else if(path.endsWith("/close")) body="{\"stopped\":true}";
@@ -100,7 +101,7 @@ class DefectReviewIntegrationTest {
     private UUID submission(long member){
         var submission=UUID.randomUUID();
         jdbc.update("INSERT INTO submissions(submission_id,member_id,product_id,status,uploaded_at) VALUES(?,?,1,'PARSED',now())",submission,member);
-        submits.set(0);eolCalls.set(0);batchEnded=false;resultFailure=false;chunkCount=1;resultFingerprint=FINGERPRINT;
+        submits.set(0);eolCalls.set(0);batchEnded=false;resultFailure=false;chunkCount=1;resultFingerprint=FINGERPRINT;resultChecklist="[]";
         return submission;
     }
     /** 읽을 수 있는 문서(PARSED, 글자 있음) 한 건. 형식은 파일 형식 표시만 바꾼다(검토는 글자로 한다) */
@@ -288,6 +289,32 @@ class DefectReviewIntegrationTest {
             var dismissed=service.decide(submission,98509,started,id,"DISMISSED",null,List.of("x"),"SECURITY","H");
             assertTrue(dismissed.path("job").path("decisions").path(id).path("severity").isNull());
             assertTrue(dismissed.path("job").path("decisions").path(id).path("targets").isNull());
+        }finally{batchEnded=false;cleanup(submission);}
+    }
+
+    /** 문서 체크리스트: 04 TC 템플릿 항목을 보내고, 판정표를 저장한다. 검토 대상이 없는 제품설명서 항목은 '문서 없음'이다 */
+    @Test void checklistIsSentFromTheTcTemplateAndTheVerdictTableIsSaved()throws Exception{
+        var submission=withManual(98511);UUID job=null;
+        try{
+            batchEnded=true;
+            resultChecklist="[{\"id\":\"USER_MANUAL-05\",\"role\":\"MANUAL\",\"item\":\"공급자 정보\",\"defectSummary\":\"제품 공급자 정보 미제공\",\"severity\":\"M\",\"verdict\":\"NOT_PROVIDED\",\"evidence\":[],\"reason\":\"\",\"coverage\":\"전체\",\"note\":\"\"}]";
+            assertTrue(ManualReviewService.DEFAULT_CHECKS.contains("CHECKLIST"),"checklist review runs by default");
+            job=UUID.fromString(service.start(submission,98511,List.of("CHECKLIST"),null,null).path("job").path("jobId").asText());
+            var done=awaitDone(submission,98511,job);
+            assertEquals("COMPLETED",done.path("status").asText());
+            var sent=mapper.readTree(lastSubmit).path("checklist");
+            assertEquals(29,sent.size());
+            int manual=0;for(var item:sent)if("MANUAL".equals(item.path("role").asText()))manual++;
+            assertEquals(22,manual);
+            var supplier=sent.get(4);
+            assertEquals("PRODUCT_DESCRIPTION",supplier.path("role").asText());
+            assertFalse(supplier.path("defectSummary").asText().contains("\n"));
+            assertTrue(Set.of("H","M","L").contains(supplier.path("severity").asText()));
+            var table=done.path("output").path("checklist");
+            assertEquals(1+7,table.size());
+            assertEquals("NOT_PROVIDED",table.get(0).path("verdict").asText());
+            assertEquals("TARGET_MISSING",table.get(1).path("verdict").asText());
+            assertEquals("PRODUCT_DESCRIPTION",table.get(1).path("role").asText());
         }finally{batchEnded=false;cleanup(submission);}
     }
 

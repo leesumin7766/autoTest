@@ -15,13 +15,17 @@ type ClaudeOutput = {
   failures?: { customId: string; code: string }[]
   unverified?: { criterionId?: string; title?: string; reason: string }[]
 }
+/** 문서 체크리스트 항목별 판정(04 TC 템플릿의 제품설명서·사용자취급설명서 항목) */
+type ChecklistRow = { id: string; role: string; item: string; defectSummary: string; severity: string; verdict: string
+  evidence: { role: string; blockId: string | null; quote: string }[]; reason: string; coverage: string; note: string }
 type Output = {
+  checklist?: ChecklistRow[]
   pageCount: number; reviewedChunks?: number; failedChunks?: number; catalogVersion?: string; catalogProducts?: string[]
   candidates: Candidate[]; warnings: string[]; options?: { checks?: string[] }; claude?: ClaudeOutput
 }
 type Review = { jobId: string; manualFileId: string; filename: string; status: string; createdAt: string; asOf: string; errorCode?: string; stale: boolean; decisions?: Record<string, Decision>; attempt?: number; resumable?: boolean; progress?: { totalPages: number; currentPage: number; completedPages: number; stage: string; elapsedMs: number }; output?: Output }
 type View = { job: Review | null; history: Review[]; activeElsewhere?: ActiveJob | null }
-type CheckKey = 'TYPO' | 'EOL' | 'DOC_CONTENT' | 'DOC_REFERENCE' | 'DOC_MENU' | 'DOC_EXECUTION'
+type CheckKey = 'TYPO' | 'EOL' | 'DOC_CONTENT' | 'DOC_REFERENCE' | 'DOC_MENU' | 'DOC_EXECUTION' | 'CHECKLIST'
 type Availability = { ok: boolean; text: string }
 type CrawlAvailability = Availability & { jobId?: string; menuLocation: boolean }
 type Readiness = { crawl: CrawlAvailability; execution: Availability }
@@ -52,19 +56,22 @@ const failures: Record<string, string> = {
   STOP_CONFIRMED_LATE: '처리 중단이 늦게 확인되어 정리했습니다. 저장된 결과부터 이어서 검토할 수 있습니다.',
   STOP_TIMEOUT: '15분 동안 처리 중단을 확인하지 못해 정리했습니다. 저장된 결과부터 이어서 검토할 수 있습니다.',
 }
-const claudeFailureLabels: Record<string, string> = { CLAUDE_ERRORED: '모델 처리 오류', CLAUDE_CANCELED: '취소됨', CLAUDE_EXPIRED: '배치 만료', CLAUDE_REFUSED: '모델이 처리를 거절함', CLAUDE_TRUNCATED: '결과가 한도를 넘어 잘림' }
+const claudeFailureLabels: Record<string, string> = { CHECKLIST_INPUT_TOO_LARGE: '문서가 너무 커서 체크리스트 검수를 하지 못함', CLAUDE_ERRORED: '모델 처리 오류', CLAUDE_CANCELED: '취소됨', CLAUDE_EXPIRED: '배치 만료', CLAUDE_REFUSED: '모델이 처리를 거절함', CLAUDE_TRUNCATED: '결과가 한도를 넘어 잘림' }
 const documentStatusLabels: Record<string, string> = { PARSED: '처리 완료', FAILED: '처리 실패', UPLOADED: '처리 전' }
 const checkOptions: { value: CheckKey; name: string; description: string; requires?: 'crawl' | 'execution'; requirement?: string }[] = [
   { value: 'TYPO', name: '오탈자·용어 표기', description: '철자·띄어쓰기·같은 대상의 다른 표기' },
   { value: 'EOL', name: '지원 종료 SW 표기', description: '기준표(lifecycle.json)로 코드 판단' },
   { value: 'DOC_CONTENT', name: '설명서 필수 내용', description: '목차·공급자·지원·설치·문제해결 정보 등 누락' },
+  { value: 'CHECKLIST', name: '문서 체크리스트 검수', description: '04 TC 템플릿의 제품설명서·사용자취급설명서 항목을 문서 전체로 판정(제공·미제공·해당 없음)' },
   { value: 'DOC_REFERENCE', name: '참고 자료와 다른 내용', description: '시험합의서·기능리스트 등 참고 자료와 다르게 적힌 내용' },
   { value: 'DOC_MENU', name: '설명서 ↔ 실제 화면(02 수집)', description: '메뉴 경로·버튼명·화면 구성 차이', requires: 'crawl', requirement: '화면 수집 근거' },
   { value: 'DOC_EXECUTION', name: '설명서 ↔ 시험 실행 결과', description: '설명서 동작과 05 실행 결과 차이', requires: 'execution', requirement: '시험 실행 근거' },
 ]
 // 예전 작업의 검사 항목(문서 간 차이)도 이름으로 보여 준다
 const checkNames: Record<string, string> = { ...Object.fromEntries(checkOptions.map(option => [option.value, option.name])), DOC_DOC: '문서 간 차이(예전 검사)' }
-const defaultChecks: CheckKey[] = ['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_REFERENCE']
+const defaultChecks: CheckKey[] = ['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_REFERENCE', 'CHECKLIST']
+const verdictLabels: Record<string, string> = { PROVIDED: '제공', NOT_PROVIDED: '미제공', NOT_APPLICABLE: '해당 없음', UNSURE: '판단 보류', TARGET_MISSING: '문서 없음' }
+const checklistNotes: Record<string, string> = { NOT_ANSWERED: 'Claude 가 판정하지 않음', EVIDENCE_NOT_VERIFIED: '근거 인용을 원문에서 확인하지 못함' }
 const referenceRoleCount = Object.keys(roleLabels).length
 const unknownAvailability: Availability = { ok: false, text: '확인하지 못함' }
 const unknownCrawl: CrawlAvailability = { ...unknownAvailability, menuLocation: false }
@@ -309,6 +316,21 @@ export function ManualReviewPanel({ targets, references, onDocuments, onCrawl, s
         {!claude && output.reviewedChunks !== undefined && <p>오탈자 검사 완료 {output.reviewedChunks}구간 · 미완료 {output.failedChunks ?? 0}구간</p>}
         {output.catalogProducts && output.catalogProducts.length > 0 && <p>지원 종료 기준: {output.catalogProducts.join(', ')} · {output.catalogVersion}</p>}
         {output.warnings.map((warning, index) => <p key={index} className="manual-review-warning">{warningText(warning)}</p>)}
+        {output.checklist && output.checklist.length > 0 && <details className="manual-review-checklist" open>
+          <summary>문서 체크리스트 · 미제공 {output.checklist.filter(row => row.verdict === 'NOT_PROVIDED').length} / 제공 {output.checklist.filter(row => row.verdict === 'PROVIDED').length} / 해당 없음 {output.checklist.filter(row => row.verdict === 'NOT_APPLICABLE').length} / 보류 {output.checklist.filter(row => ['UNSURE', 'TARGET_MISSING'].includes(row.verdict)).length}</summary>
+          <p>미제공 항목은 아래 후보 목록(기준 묶음: 문서 체크리스트)에서 확인·기각합니다.</p>
+          <table className="manual-review-checklist-table">
+            <thead><tr><th>문서</th><th>확인 항목</th><th>판정</th><th>근거·사유</th></tr></thead>
+            <tbody>{output.checklist.map(row => <tr key={`${row.role}-${row.id}`} className={`checklist-${row.verdict.toLowerCase()}`}>
+              <td>{roleLabels[row.role] ?? row.role}</td>
+              <td>{row.item}{row.verdict === 'NOT_PROVIDED' && <><br /><small>{row.defectSummary}{row.severity ? ` · ${row.severity}` : ''}</small></>}</td>
+              <td>{verdictLabels[row.verdict] ?? row.verdict}</td>
+              <td>{row.evidence.map((item, index) => <q key={index}>{item.blockId ? `${item.blockId} ` : ''}{item.quote}</q>)}
+                {row.reason && <span> {row.reason}</span>}{row.note && <small> ({checklistNotes[row.note] ?? row.note})</small>}
+                {row.verdict === 'NOT_PROVIDED' && row.coverage && <small> 확인 범위: {row.coverage}</small>}</td>
+            </tr>)}</tbody>
+          </table>
+        </details>}
         <div className="manual-review-filters">
           <label className="manual-review-filter">기준 묶음<select aria-label="기준 묶음" value={filter} onChange={e => setFilter(e.target.value as CriterionGroup | 'ALL')}><option value="ALL">전체</option>{Object.entries(criterionGroupLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label className="manual-review-filter">판정 상태<select aria-label="판정 상태" value={decisionFilter} onChange={e => setDecisionFilter(e.target.value as DecisionFilter)}><option value="ALL">전체</option><option value="PENDING">미판정</option><option value="CONFIRMED">확인</option><option value="DISMISSED">기각</option></select></label>

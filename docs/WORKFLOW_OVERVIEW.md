@@ -80,6 +80,7 @@
   - 실제 화면(02)과 다른 설명
   - 시험 실행(05)과 다른 설명
   - 지원 종료 소프트웨어 표기(코드 검사)
+  - 문서 체크리스트(04 TC 템플릿 `menu-tc-v3.json`의 제품설명서 7항목·사용자 매뉴얼 22항목): 문서 전체를 한 번에 보고 항목마다 제공/미제공/해당 없음/판단 보류로 판정한다. 제공·해당 없음은 원문 인용이 맞아야 인정하고, 미제공은 결함 후보(제안 심각도·품질특성 포함)가 된다. 같은 내용의 구간별 후보는 체크리스트 판정으로 대체한다. 결과 화면에 판정표가 나온다.
 - **모델**: Claude Opus 5.5 하나만 쓴다(2026-12-08 결정). Message Batches와 1시간 프롬프트 캐시를 쓴다.
 - **근거 검증**: Claude가 낸 근거 인용은 코드가 원문과 대조하고, 맞지 않으면 후보에서 뺀다.
 - 자세히: [MANUAL_REVIEW.md](MANUAL_REVIEW.md), [manual-defect/PLAN.md](manual-defect/PLAN.md), [manual-defect/STAGE-9.md](manual-defect/STAGE-9.md), [manual-review-service/defect-criteria.md](../manual-review-service/defect-criteria.md)

@@ -38,13 +38,14 @@ export const criterionNames: Record<string, string> = {
   'D-UI-09': '입력 제한 기능 오류',
   'D-FN-01': '기능 동작 오류',
   OTHER: '기준 외 후보',
+  CHECKLIST: '문서 체크리스트',
   REQUEST: '업체 요청',
 }
 
-export type CriterionGroup = 'TYPO' | 'CONTENT' | 'MENU' | 'EXECUTION' | 'REFERENCE_DIFF' | 'REQUEST' | 'EOL' | 'OTHER'
+export type CriterionGroup = 'CHECKLIST' | 'TYPO' | 'CONTENT' | 'MENU' | 'EXECUTION' | 'REFERENCE_DIFF' | 'REQUEST' | 'EOL' | 'OTHER'
 
 export const criterionGroupLabels: Record<CriterionGroup, string> = {
-  TYPO: '오탈자·표기', CONTENT: '설명서 내용', MENU: '화면 불일치', EXECUTION: '실행 불일치',
+  CHECKLIST: '문서 체크리스트', TYPO: '오탈자·표기', CONTENT: '설명서 내용', MENU: '화면 불일치', EXECUTION: '실행 불일치',
   REFERENCE_DIFF: '참고 자료와 다름', REQUEST: '업체 요청', EOL: '지원 종료', OTHER: '기타',
 }
 
@@ -57,6 +58,7 @@ export function criterionGroup(item: { type?: string; criterionId?: string }): C
   if (!id) return item.type === 'TYPO' ? 'TYPO' : item.type === 'EOL_SOFTWARE' ? 'EOL' : 'OTHER'
   if (id === 'REQUEST') return 'REQUEST'
   if (id === 'D-DOC-19') return 'EOL'
+  if (id === 'CHECKLIST') return 'CHECKLIST'
   if (typoIds.has(id)) return 'TYPO'
   if (id === 'D-CON-05') return 'REFERENCE_DIFF'
   if (id === 'D-FN-01') return 'EXECUTION'

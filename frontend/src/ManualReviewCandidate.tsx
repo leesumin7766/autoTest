@@ -26,6 +26,10 @@ export type Candidate = {
   coverage?: string
   uncertainty?: string
   matchKey?: string
+  /** 문서 체크리스트 후보: 체크리스트의 결함 정도·품질 특성(판정할 때 기본값) */
+  checklistId?: string
+  suggestedSeverity?: string | null
+  suggestedQuality?: string | null
   /** 같은 제출의 이전 작업에서 판정한 같은 후보. 검토 당시 기준이며 판정을 옮기지는 않는다 */
   previousDecision?: { decision: 'CONFIRMED' | 'DISMISSED'; jobId: string; decidedAt: string; qualityCharacteristic?: string | null; severity?: string | null } | null
 }
@@ -92,8 +96,8 @@ export function CandidateCard({ candidate, decision, onSave, onClear }: {
     const prior = !decision && previous?.decision === 'CONFIRMED' ? previous : undefined
     setDraft({
       targets: decision?.targets ?? candidate.targets ?? [],
-      quality: decision?.qualityCharacteristic ?? prior?.qualityCharacteristic ?? '',
-      severity: decision?.severity ?? prior?.severity ?? '',
+      quality: decision?.qualityCharacteristic ?? prior?.qualityCharacteristic ?? candidate.suggestedQuality ?? '',
+      severity: decision?.severity ?? prior?.severity ?? candidate.suggestedSeverity ?? '',
       note: decision?.note ?? '',
     })
     setEditing(true)

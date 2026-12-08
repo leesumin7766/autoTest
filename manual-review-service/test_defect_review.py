@@ -359,8 +359,8 @@ class PageOnlyScreensTest(unittest.TestCase):
         self.assertIn('screens.nodes 와 rows 가 비어 있으면 메뉴 위치 정보 없이 수집 페이지만 있는 것이다', dr.INSTRUCTIONS)
         self.assertIn('메뉴 위치를 추정하지 않는다', dr.INSTRUCTIONS)
 
-    def test_prompt_version_is_v4_and_reference_rule_is_in_the_instructions(self):
-        self.assertEqual('defect-review-v4', dr.DEFECT_PROMPT_VERSION)
+    def test_prompt_version_is_v5_and_reference_rule_is_in_the_instructions(self):
+        self.assertEqual('defect-review-v5', dr.DEFECT_PROMPT_VERSION)
         self.assertIn('D-CON-05', dr.INSTRUCTIONS)
         self.assertIn('시험합의서는 변경되지 않는다', dr.INSTRUCTIONS)
 
@@ -417,8 +417,110 @@ class ResultsTest(unittest.TestCase):
     def test_fingerprint_names_prompt_criteria_model_and_mode(self):
         with patch('claude_client.current_mode', return_value='real'):
             value = dr.fingerprint()
-        self.assertTrue(value.startswith('defect-review-v4|criteria:'))
+        self.assertTrue(value.startswith('defect-review-v5|criteria:'))
         self.assertTrue(value.endswith('|mode:real'))
+
+
+CHECKLIST = [
+    {'id': 'USER_MANUAL-05', 'role': 'MANUAL', 'item': '제품의 공급자 정보(예: 회사이름, 주소)가 제공되는지 확인',
+     'condition': '사용자취급설명서', 'expected': '공급자 정보가 제공됨', 'defectSummary': '제품 공급자 정보 미제공',
+     'severity': 'M', 'defectContent': '[제품설명서]\n[사용자취급설명서]\n제품의 공급자 정보가 제공되지 않음',
+     'qualityCharacteristic': '일반적 요구사항'},
+    {'id': 'USER_MANUAL-10', 'role': 'MANUAL', 'item': '설치 방법 및 절차에 대한 정보가 제공되는지 확인',
+     'condition': '', 'expected': '설치 절차가 제공됨', 'defectSummary': '이식성 정보 미제공', 'severity': 'M',
+     'defectContent': '설치 방법 및 절차에 대한 정보가 제공되지 않음', 'qualityCharacteristic': '이식성'},
+    {'id': 'USER_MANUAL-20', 'role': 'MANUAL', 'item': '설치 프로그램 제공하는 경우 설치 매뉴얼이 제공되는지 확인',
+     'condition': '설치 프로그램 제공', 'expected': '설치 매뉴얼 제공', 'defectSummary': '설치 매뉴얼 미제공', 'severity': 'M',
+     'defectContent': '프로그램 설치 메뉴얼이 제공되지 않음', 'qualityCharacteristic': '이식성'},
+    {'id': 'USER_MANUAL-15', 'role': 'MANUAL', 'item': '필수입력값에 대한 정보가 제공되는지 확인', 'condition': '',
+     'expected': '정보가 제공됨', 'defectSummary': '필수입력사항 미제공', 'severity': 'M',
+     'defectContent': '[프로그램]\n[사용자취급설명서]\n필수입력값에 대한 정보가 제공되지 않음', 'qualityCharacteristic': '일반적 요구사항'},
+]
+
+
+class ChecklistTest(unittest.TestCase):
+    def checklist_request(self, checks=('DOC_CONTENT', 'CHECKLIST')):
+        value = body(checks=checks)
+        value['checklist'] = CHECKLIST
+        return app.DefectReviewRequest.model_validate(value)
+
+    def test_one_whole_document_request_per_target_next_to_the_chunks(self):
+        prepared = dr.plan(self.checklist_request())
+        ids = [custom_id for custom_id, _ in prepared['requests']]
+        self.assertEqual(['MANUAL-001', 'CHECKLIST-MANUAL'], ids)
+        params = dict(prepared['requests'])['CHECKLIST-MANUAL']
+        content = json.dumps(params, ensure_ascii=False)
+        self.assertIn('id=USER_MANUAL-05', content)
+        self.assertIn('[M-2] PrintChaser 설명서 본문입니다.', content)
+        self.assertIn('적용 조건: 설치 프로그램 제공', content)
+        self.assertNotIn('적용 조건: 사용자취급설명서', content)
+        only = dr.plan(self.checklist_request(checks=('EOL', 'CHECKLIST')))
+        self.assertEqual(['CHECKLIST-MANUAL'], [custom_id for custom_id, _ in only['requests']])
+
+    def test_verdicts_are_grounded_and_only_not_provided_becomes_a_candidate(self):
+        data = {'items': [
+            {'id': 'USER_MANUAL-05', 'verdict': 'NOT_PROVIDED', 'evidence': [], 'reason': '', 'coverage': 'M-1~M-2 전체'},
+            # PROVIDED with a quote that is not in the block: not trusted.
+            {'id': 'USER_MANUAL-10', 'verdict': 'PROVIDED', 'evidence': [{'role': 'MANUAL', 'blockId': 'M-1', 'quote': '설치 마법사를 실행'}],
+             'reason': '', 'coverage': ''},
+            {'id': 'USER_MANUAL-20', 'verdict': 'NOT_APPLICABLE', 'evidence': [{'role': 'AGREEMENT', 'blockId': None, 'quote': '운영체제 Windows 11 지원'}],
+             'reason': '설치 프로그램 없음', 'coverage': ''},
+        ]}
+        rows, candidates = dr.verify_checklist(data, TARGETS[0], CHECKLIST, REFS)
+        self.assertEqual(['NOT_PROVIDED', 'UNSURE', 'NOT_APPLICABLE', 'UNSURE'], [row['verdict'] for row in rows])
+        self.assertEqual(['', 'EVIDENCE_NOT_VERIFIED', '', 'NOT_ANSWERED'], [row['note'] for row in rows])
+        self.assertEqual(1, len(candidates))
+        found = candidates[0]
+        self.assertEqual('CHECKLIST', found['criterionId'])
+        self.assertEqual('제품 공급자 정보 미제공 (사용자취급설명서)', found['title'])
+        self.assertEqual(['[사용자취급설명서]'], found['targets'])
+        self.assertEqual('M', found['suggestedSeverity'])
+        self.assertTrue(found['description'].startswith('제품의 공급자 정보가 제공되지 않음'))
+
+    def test_program_items_name_the_program_and_quality_maps_from_the_template(self):
+        data = {'items': [{'id': 'USER_MANUAL-15', 'verdict': 'NOT_PROVIDED', 'evidence': [], 'reason': '', 'coverage': '전체'},
+                          {'id': 'USER_MANUAL-10', 'verdict': 'NOT_PROVIDED', 'evidence': [], 'reason': '', 'coverage': '전체'}]}
+        _, candidates = dr.verify_checklist(data, TARGETS[0], CHECKLIST, REFS)
+        by_id = {item['checklistId']: item for item in candidates}
+        self.assertEqual(['[사용자취급설명서]', '[프로그램]'], by_id['USER_MANUAL-15']['targets'])
+        self.assertEqual('PORTABILITY', by_id['USER_MANUAL-10']['suggestedQuality'])
+        self.assertIsNone(by_id['USER_MANUAL-15']['suggestedQuality'])
+
+    def test_results_merge_checklist_and_drop_chunk_guesses_it_replaces(self):
+        supplier = candidate(criterionId='D-DOC-07', title='공급자 정보 미제공')
+        toc = candidate(criterionId='D-DOC-03', title='목차 미제공',
+                        documentEvidence=[{'role': 'MANUAL', 'blockId': 'M-2', 'quote': 'PrintChaser 설명서'}])
+        rows = {
+            'MANUAL-001': {'status': 'succeeded', 'usage': dict(ZERO), 'data': {'candidates': [supplier, toc]}},
+            'CHECKLIST-MANUAL': {'status': 'succeeded', 'usage': {'input': 7, 'cacheRead': 0, 'cacheWrite': 0, 'output': 1},
+                                 'data': {'items': [{'id': 'USER_MANUAL-05', 'verdict': 'NOT_PROVIDED', 'evidence': [],
+                                                     'reason': '', 'coverage': '전체'}]}},
+        }
+        with patch('claude_client.current_mode', return_value='real'), \
+                patch('claude_client.batch_results', return_value=rows) as results:
+            out = dr.results(self.checklist_request(), 'msgbatch_fake')
+        self.assertEqual(['D-DOC-03', 'CHECKLIST'], [item['criterionId'] for item in out['candidates']])
+        self.assertEqual(4, len(out['checklist']))
+        self.assertEqual(7, out['usage']['input'])
+        self.assertIn('items', json.dumps(results.call_args[0][1]['CHECKLIST-MANUAL']))
+        self.assertEqual([], out['failures'])
+
+    def test_failed_checklist_request_is_reported_like_a_chunk(self):
+        rows = {'MANUAL-001': {'status': 'succeeded', 'usage': dict(ZERO), 'data': {'candidates': []}},
+                'CHECKLIST-MANUAL': {'status': 'expired', 'usage': dict(ZERO)}}
+        with patch('claude_client.current_mode', return_value='real'), \
+                patch('claude_client.batch_results', return_value=rows):
+            out = dr.results(self.checklist_request(), 'msgbatch_fake')
+        self.assertEqual([{'customId': 'CHECKLIST-MANUAL', 'role': 'MANUAL', 'blockIds': [], 'code': 'CLAUDE_EXPIRED'}], out['failures'])
+        self.assertEqual([], out['checklist'])
+
+    def test_mock_submit_lists_the_checklist_request_and_api_accepts_it(self):
+        with patch('claude_client.current_mode', return_value='mock'):
+            submitted = dr.submit(self.checklist_request())
+        self.assertEqual(['MANUAL-001', 'CHECKLIST-MANUAL'], [item['customId'] for item in submitted['chunks']])
+        duplicate = body(checks=('CHECKLIST',)); duplicate['checklist'] = CHECKLIST + CHECKLIST[:1]
+        with self.assertRaises(Exception):
+            app.DefectReviewRequest.model_validate(duplicate)
 
 
 class DefectApiTest(unittest.TestCase):
@@ -469,7 +571,7 @@ class DefectApiTest(unittest.TestCase):
     def test_fingerprint_endpoint(self):
         response = self.client.get('/defect-reviews/fingerprint', headers=self.headers)
         self.assertEqual(200, response.status_code)
-        self.assertIn('defect-review-v4|criteria:', response.json()['fingerprint'])
+        self.assertIn('defect-review-v5|criteria:', response.json()['fingerprint'])
 
     def test_mock_flow_submit_status_results(self):
         payload = body(checks=('TYPO', 'DOC_REFERENCE'))

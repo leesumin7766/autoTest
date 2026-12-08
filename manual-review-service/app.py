@@ -397,13 +397,27 @@ class DefectContext(BaseModel):
     previousDecisions: list[PreviousDecision] = Field(default_factory=list, max_length=200)
 
 
+class ChecklistItem(BaseModel):
+    # 04 TC 템플릿의 문서 체크리스트 항목(제품설명서·사용자취급설명서)
+    id: str = Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_.-]+$')
+    role: Literal['MANUAL', 'PRODUCT_DESCRIPTION']
+    item: str = Field(min_length=1, max_length=1000)
+    condition: str = Field(default='', max_length=500)
+    expected: str = Field(default='', max_length=500)
+    defectSummary: str = Field(min_length=1, max_length=200)
+    severity: Literal['H', 'M', 'L', ''] = ''
+    defectContent: str = Field(default='', max_length=1000)
+    qualityCharacteristic: str = Field(default='', max_length=100)
+
+
 class DefectReviewRequest(BaseModel):
     jobId: UUID
     attempt: int = Field(ge=1)
-    checks: list[Literal['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_REFERENCE', 'DOC_MENU', 'DOC_EXECUTION']] = Field(max_length=6)
+    checks: list[Literal['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_REFERENCE', 'DOC_MENU', 'DOC_EXECUTION', 'CHECKLIST']] = Field(max_length=7)
     references: list[DefectReference] = Field(max_length=6)
     targets: list[DefectTarget] = Field(min_length=1, max_length=2)
     context: DefectContext
+    checklist: list[ChecklistItem] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode='after')
     def roles_are_unique(self):
@@ -411,6 +425,8 @@ class DefectReviewRequest(BaseModel):
             raise ValueError('reference roles must be unique')
         if len({item.role for item in self.targets}) != len(self.targets):
             raise ValueError('target roles must be unique')
+        if len({item.id for item in self.checklist}) != len(self.checklist):
+            raise ValueError('checklist ids must be unique')
         return self
 
 

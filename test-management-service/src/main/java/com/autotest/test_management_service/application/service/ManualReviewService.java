@@ -44,10 +44,12 @@ public class ManualReviewService {
     private static final String META="job_id,manual_file_id,filename,status,created_at,updated_at,as_of,error_code,attempt,total_pages,current_page,completed_pages,stage,processor_version,elapsed_ms,attempt_started_at,finished_at";
     /** 통합 검토(options 가 있는 작업): Claude 단계의 결과가 output.claude 로 저장되기 전까지 '대기 중'이다. 일시정지·실패 뒤에도 이어갈 수 있다 */
     private static final String CLAUDE_PENDING="(options IS NOT NULL AND output->'claude' IS NULL) AS claude_pending";
-    static final List<String> CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_REFERENCE","DOC_MENU","DOC_EXECUTION");
-    static final List<String> DEFAULT_CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_REFERENCE");
+    static final List<String> CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_REFERENCE","DOC_MENU","DOC_EXECUTION","CHECKLIST");
+    static final List<String> DEFAULT_CHECKS=List.of("TYPO","EOL","DOC_CONTENT","DOC_REFERENCE","CHECKLIST");
     /** Claude 배치가 필요한 검사 */
-    private static final Set<String> CLAUDE_CHECKS=Set.of("TYPO","DOC_CONTENT","DOC_REFERENCE","DOC_MENU","DOC_EXECUTION");
+    private static final Set<String> CLAUDE_CHECKS=Set.of("TYPO","DOC_CONTENT","DOC_REFERENCE","DOC_MENU","DOC_EXECUTION","CHECKLIST");
+    /** 문서 체크리스트(CHECKLIST): 04 TC 템플릿의 제품설명서·사용자취급설명서 묶음을 그대로 쓴다. 검토 대상 역할 → 템플릿 묶음 */
+    static final Map<String,String> CHECKLIST_GROUPS=Map.of("PRODUCT_DESCRIPTION","PRODUCT_DOCUMENT","MANUAL","USER_MANUAL");
     /** Claude 배치 대기 상한과 상태 조회 간격 */
     static final Duration CLAUDE_LIMIT=Duration.ofHours(26);
     static final Duration CLAUDE_POLL=Duration.ofSeconds(30);
@@ -718,7 +720,39 @@ public class ManualReviewService {
         for(var block:blocks)array.addObject().put("role",block.role()).put("blockId",block.blockId()).put("text",block.text());
         return body;
     }
-    /** Claude 배치 본문: {jobId, attempt, checks, references, targets, context} */
+    /** 04 TC 템플릿(menu-tc-v3)의 문서 체크리스트 항목. 검토 서비스 ChecklistItem 형식 */
+    static ArrayNode checklistItems(ObjectMapper mapper){
+        try(var stream=ManualReviewService.class.getResourceAsStream("/tc-templates/menu-tc-v3.json")){
+            var groups=mapper.readTree(Objects.requireNonNull(stream)).path("groups");
+            var items=mapper.createArrayNode();
+            for(var role:List.of("PRODUCT_DESCRIPTION","MANUAL"))for(var rule:groups.path(CHECKLIST_GROUPS.get(role))){
+                var example=rule.path("defectExample");
+                String severity=example.path("severity").asText("").strip();
+                items.addObject().put("id",rule.path("ruleId").asText()).put("role",role)
+                    .put("item",cut(rule.path("scenario").asText("").strip(),1000)).put("condition",cut(rule.path("inputs").asText("").strip(),500))
+                    .put("expected",cut(rule.path("expectedResult").asText("").strip(),500))
+                    .put("defectSummary",cut(example.path("summary").asText("").replaceAll("\\s+"," ").strip(),200))
+                    .put("severity",Set.of("H","M","L").contains(severity)?severity:"")
+                    .put("defectContent",cut(example.path("content").asText("").strip(),1000))
+                    .put("qualityCharacteristic",cut(rule.path("qualityCharacteristic").asText("").strip(),100));
+            }
+            return items;
+        }catch(java.io.IOException failure){throw new IllegalStateException("Cannot load document checklist",failure);}
+    }
+    private static String cut(String value,int max){return value.length()>max?value.substring(0,max):value;}
+    /** 검토 대상이 없는 역할의 체크리스트 항목: Claude 에 보내지 않고 '문서 없음'으로 표시한다(제공 여부는 시험자가 판단) */
+    private ArrayNode missingTargetChecklist(Input in){
+        var present=new HashSet<String>();for(var doc:in.sources().targets())present.add(doc.role().name());
+        var rows=mapper.createArrayNode();
+        for(var item:checklistItems(mapper)){
+            if(present.contains(item.path("role").asText()))continue;
+            rows.addObject().put("id",item.path("id").asText()).put("role",item.path("role").asText()).put("item",item.path("item").asText())
+                .put("defectSummary",item.path("defectSummary").asText()).put("severity",item.path("severity").asText())
+                .put("verdict","TARGET_MISSING").put("reason","검토 대상 문서가 등록되지 않았습니다.").put("coverage","").put("note","").putArray("evidence");
+        }
+        return rows;
+    }
+    /** Claude 배치 본문: {jobId, attempt, checks, references, targets, context, checklist} */
     private ObjectNode claudeBody(Input in,Review review,List<String> checks,List<Block> blocks,ArrayNode previous){
         var body=mapper.createObjectNode().put("jobId",in.job().toString()).put("attempt",in.attempt());
         body.set("checks",mapper.valueToTree(checks));
@@ -731,6 +765,7 @@ public class ManualReviewService {
             for(var block:blocks)if(block.role().equals(doc.role().name()))list.addObject().put("blockId",block.blockId()).put("text",block.text());
         }
         body.set("context",context(review,checks,previous));
+        if(checks.contains("CHECKLIST"))body.set("checklist",checklistItems(mapper));
         return body;
     }
     /** 대기 상태를 기록하고 배치가 끝날 때까지 30초 간격으로 조회한다. 일시정지·attempt 교체는 false */
@@ -823,6 +858,14 @@ public class ManualReviewService {
         JsonNode unverified=verified==null?null:verified.path("unverified");
         claude.set("unverified",unverified==null||!unverified.isArray()?mapper.createArrayNode():unverified);
         claude.set("chunks",chunks);
+        if(checks.contains("CHECKLIST")){
+            // 항목별 판정표. 검토 대상이 없는 문서의 항목은 '문서 없음'으로 덧붙인다
+            var table=mapper.createArrayNode();
+            JsonNode judged=verified==null?null:verified.path("checklist");
+            if(judged!=null&&judged.isArray())table.addAll((ArrayNode)judged);
+            table.addAll(missingTargetChecklist(in));
+            output.set("checklist",table);
+        }
         var options=review.options().deepCopy();options.remove(List.of("inputDigest","claudeSubmittedAt","chunks","previousDecisions"));
         output.set("candidates",list);output.set("claude",claude);output.set("options",options);output.put("status",status);
         if(output.toString().getBytes(StandardCharsets.UTF_8).length>10*1024*1024)throw new ProcessingFailure("RESULT_TOO_LARGE");

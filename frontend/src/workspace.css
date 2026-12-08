@@ -337,3 +337,9 @@
 .manual-review-target-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .manual-review-target-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .manual-review-reference-line { margin: 0; font-size: 13px; color: #374151; }
+.manual-review-checklist { margin: 12px 0 18px; }
+.manual-review-checklist-table { width: 100%; border-collapse: collapse; font-size: 0.92em; }
+.manual-review-checklist-table th, .manual-review-checklist-table td { border-top: 1px solid rgba(127,127,127,.25); padding: 6px 8px; text-align: left; vertical-align: top; }
+.manual-review-checklist-table q { display: block; }
+.manual-review-checklist-table .checklist-not_provided td:nth-child(3) { color: #b42318; font-weight: 600; }
+.manual-review-checklist-table .checklist-provided td:nth-child(3) { color: #067647; }
