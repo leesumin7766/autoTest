@@ -71,7 +71,7 @@ function installBanner() {
  * Interactive login on the tester's PC (remote runner only): opens a visible browser, waits for the
  * "로그인 완료" button, then returns the session limited to the allowed sites.
  */
-async function captureSession(job, policy, { signal, browserType = chromium, waitMs = 10 * 60 * 1000 } = {}) {
+async function captureSession(job, policy, { signal, browserType = chromium, waitMs = 10 * 60 * 1000, onTrace } = {}) {
   const started = Date.now();
   const options = job.automation || {};
   const browser = await browserType.launch({ headless: false });
@@ -86,6 +86,9 @@ async function captureSession(job, policy, { signal, browserType = chromium, wai
     const page = await context.newPage();
     const closed = new Promise(resolve => browser.on('disconnected', () => resolve(null)));
     const timeout = new Promise(resolve => setTimeout(() => resolve(null), waitMs));
+    // Protected previews (Vercel share links): open the entry link first so the access cookie is set.
+    if (options.loginUrl && options.loginUrl !== job.targetUrl && new URL(job.targetUrl).search)
+      await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
     await page.goto(options.loginUrl || job.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
     const finished = await Promise.race([clicked, closed, timeout]);
     if (signal?.aborted) throw new Error('CRAWL_LEASE_LOST');
@@ -93,6 +96,11 @@ async function captureSession(job, policy, { signal, browserType = chromium, wai
     if (!policy.origins.has(new URL(finished.url()).origin)) {
       const error = new Error('LOGIN_NOT_CONFIRMED'); error.blockedHost = new URL(finished.url()).host; throw error;
     }
+    const log = require('./probe').tracer(onTrace);
+    log.attach(finished);
+    log.check('로그인 완료 버튼', true, '사용자가 로그인한 화면에서 눌렀습니다');
+    log.check('허용 사이트 안에 머묾', true, require('./probe').plain(finished.url()));
+    await log.step('로그인 완료 시점 화면');
     const state = await context.storageState();
     const session = {
       headers: {},
@@ -100,7 +108,8 @@ async function captureSession(job, policy, { signal, browserType = chromium, wai
       origins: state.origins.filter(item => policy.origins.has(item.origin)),
     };
     if (!session.cookies.length && !session.origins.length) throw new Error('LOGIN_NOT_CONFIRMED');
-    return { httpStatus: 200, elapsedMs: Date.now() - started, loginVerified: true, session };
+    log.check('받은 로그인 정보', true, `쿠키 ${session.cookies.length}개 · 브라우저 저장소 ${session.origins.length}곳`);
+    return { httpStatus: 200, elapsedMs: Date.now() - started, loginVerified: true, session, trace: log.snapshot() };
   } finally { signal?.removeEventListener('abort', stop); await browser.close().catch(() => {}); }
 }
 

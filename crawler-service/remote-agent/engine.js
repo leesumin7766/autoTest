@@ -13,11 +13,34 @@ function glob(pattern, path) {
   const escaped = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
   return new RegExp(`^${escaped}$`).test(path);
 }
+// Registrable domain (naive public-suffix rule): app.example.co.kr and api.example.co.kr share example.co.kr.
+const SECOND_LEVEL = /^(co|or|go|ac|ne|re|pe|com|net|org|gov|edu)$/;
+function site(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (/^[\d.]+$/.test(host) || host.includes(':') || !host.includes('.')) return host;
+  const labels = host.split('.');
+  const keep = labels.length > 2 && SECOND_LEVEL.test(labels.at(-2)) && labels.at(-1).length === 2 ? 3 : 2;
+  return labels.slice(-keep).join('.');
+}
 function scope(job) {
   const options = job.automation;
   const origins = new Set([new URL(job.targetUrl).origin, ...options.allowedOrigins.map(value => new URL(value).origin)]);
+  const targetSite = site(new URL(job.targetUrl).hostname), targetProtocol = new URL(job.targetUrl).protocol;
   return {
     origins,
+    // Read-only code files from CDNs (scripts, styles, fonts): the page cannot run without them. Outside images stay blocked.
+    asset(request) {
+      try {
+        return ['GET', 'HEAD'].includes(request.method()) && !request.isNavigationRequest()
+          && ['script', 'stylesheet', 'font'].includes(request.resourceType()) && ['http:', 'https:'].includes(new URL(request.url()).protocol);
+      } catch { return false; }
+    },
+    // Data requests (fetch/XHR, scripts) to the product's own API host, e.g. app.example.com -> api.example.com.
+    // Pages are still limited to the allowed origins.
+    related(value) {
+      try { const url = new URL(value); return origins.has(url.origin) || (url.protocol === targetProtocol && site(url.hostname) === targetSite && !/^[\d.]+$/.test(url.hostname)); }
+      catch { return false; }
+    },
     page(value) {
       try {
         const url = new URL(value);
@@ -41,16 +64,24 @@ const authPath = /\/(auth|oauth2?|login|signin|sign-in|sign_in|signon|sso|authen
  * A write request allowed while logging in: login form actions, auth-looking paths (SPA logins post JSON to
  * /api/auth, /oauth/token ...), or any write sent by the login page itself. Pages reached after login are not covered.
  */
-function loginRequest(request, authPosts, origins) {
+function loginRequest(request, authPosts, origins, related = () => false) {
   if (!['POST', 'PUT', 'PATCH'].includes(request.method())) return false;
   const url = new URL(request.url());
-  if (!origins.has(url.origin) || dangerous.test(url.pathname)) return false;
+  if (dangerous.test(url.pathname)) return false;
+  // The product's own API host (api.example.com) may receive the login request, but only on an auth path.
+  if (!origins.has(url.origin)) return related(url.href) && authPath.test(url.pathname);
   if (authPosts.has(url.pathname) || authPath.test(url.pathname)) return true;
   try { const page = new URL(request.frame().url()); return origins.has(page.origin) && authPosts.has(page.pathname); } catch { return false; }
 }
 
+/** A pasted HTML snippet (<input ...>) is not a CSS selector: name the field instead of failing deep inside Playwright. */
+function selectorProblem(options) {
+  return ['usernameSelector', 'passwordSelector', 'submitSelector', 'successSelector']
+    .find(key => /^\s*</.test(options?.[key] || '')) || null;
+}
 async function login(page, job, authPosts, beforeCredentials, onAction = () => {}, beforePassword) {
   const options = job.automation;
+  if (selectorProblem(options)) throw failure('LOGIN_SELECTOR_INVALID');
   // Protected previews (Vercel share links, signed entry URLs) set an access cookie on the entry URL.
   // Open it first so a separate login URL is reachable afterwards.
   if (options.loginUrl && options.loginUrl !== job.targetUrl && new URL(job.targetUrl).search)
@@ -109,4 +140,4 @@ async function login(page, job, authPosts, beforeCredentials, onAction = () => {
 }
 
 async function crawl(job, dependencies) { return require('./walker').crawl(job, dependencies); }
-module.exports = { crawl, scope, normalizedUrl, glob, login, visible, dangerous, loginRequest };
+module.exports = { crawl, scope, site, normalizedUrl, glob, login, visible, dangerous, loginRequest, selectorProblem };

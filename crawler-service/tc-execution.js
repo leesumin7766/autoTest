@@ -1,7 +1,7 @@
 // A bounded browser session. Model output can select observed elements, never execute JS.
 const { chromium } = require('playwright');
 const { randomUUID } = require('node:crypto');
-const { login, loginRequest } = require('./remote-agent/engine');
+const { login, loginRequest, scope } = require('./remote-agent/engine');
 const { sessionOptions } = require('./remote-agent/session');
 const mutation = /delete|remove|destroy|reset|purchase|payment|execute|terminate|kill|save|submit|upload|create|삭제|초기화|결제|실행|종료|저장|등록|추가|업로드|적용|승인/i;
 const sessions = new Map();
@@ -107,9 +107,17 @@ async function open(input) {
     s.authenticating=!anonymous&&setup.loginMethod==='FORM_AUTO';
     page.on('request',request=>{if(['document','xhr','fetch'].includes(request.resourceType()))s.pendingRequests.add(request)});
     page.on('requestfinished',request=>s.pendingRequests.delete(request));page.on('requestfailed',request=>s.pendingRequests.delete(request));
+    const { related, asset } = scope({ targetUrl: input.targetUrl, automation: { allowedOrigins: [] } });
     await context.route('**/*', route => {
       try {
-        safeUrl(route.request().url(), origins);
+        const request = route.request();
+        // The product's own API host (api.example.com for app.example.com): data requests only, login writes on auth paths.
+        if (!origins.has(new URL(request.url()).origin) && asset(request)) return route.continue();
+        if (!origins.has(new URL(request.url()).origin) && !request.isNavigationRequest() && related(request.url())) {
+          if (['GET', 'HEAD', 'OPTIONS'].includes(request.method()) || s.allowMutation || (s.authenticating && loginRequest(request, new Set(), origins, related))) return route.continue();
+          s.blockedRequests++; return route.abort();
+        }
+        safeUrl(request.url(), origins);
         if(s.dedicatedAuthentication&&!['GET','HEAD','OPTIONS'].includes(route.request().method())){
           const u=new URL(route.request().url());
           if(u.origin!==s.authenticationOrigin||!loginRequest(route.request(),s.authPosts,new Set([s.authenticationOrigin]))){s.blockedRequests++;return route.abort();}

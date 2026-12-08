@@ -4,7 +4,7 @@ const { crawl } = require('./engine');
 const { probe } = require('./probe');
 const safeErrors = new Set(['LOGIN_FAILED', 'LOGIN_CONFIRMATION_REQUIRED', 'LOGIN_METHOD_UNSUPPORTED',
   'TARGET_UNREACHABLE', 'CERTIFICATE_ERROR', 'CAPTURE_TOO_LARGE', 'AGENT_DISCONNECTED', 'LOGIN_NOT_CONFIRMED', 'CONNECTION_SCOPE_BLOCKED', 'PAGE_LOAD_TIMEOUT',
-  'SESSION_EXPIRED', 'SESSION_CAPTURE_CANCELED']);
+  'SESSION_EXPIRED', 'SESSION_CAPTURE_CANCELED', 'LOGIN_REQUEST_BLOCKED', 'LOGIN_SELECTOR_INVALID', 'LOGIN_REJECTED']);
 const hostPattern = /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i;
 
 async function runJob(config, job, dependencies = {}) {
@@ -25,6 +25,9 @@ async function runJob(config, job, dependencies = {}) {
     const result = await execute(job, { signal: controller.signal, onProgress: async progress => {
       try { await event({event:'heartbeat',progress}); }
       catch(error){if(error.status===409)throw error;} // A transient display update must not discard captured work.
+    }, onTrace: async trace => {
+      try { await event({ event: 'heartbeat', trace }); }
+      catch (error) { if (error.status === 409) throw error; }
     }, onPage: async page => {
       try { await event({ ...page, event: 'page' }); }
       catch (error) { if (error.status === 409) throw error; await event({ ...page, event: 'page' }); }
@@ -36,7 +39,8 @@ async function runJob(config, job, dependencies = {}) {
     console.warn('Crawl execution failed',category, /^[A-Za-z]+Error$/.test(error.name || '') ? error.name : 'Error', locations.join(','));
     if (error.message !== 'CRAWL_LEASE_LOST')
       await event({ event: 'failed', errorCode: safeErrors.has(error.message) ? error.message : 'CRAWL_FAILED',
-        ...(hostPattern.test(error.blockedHost || '') ? { blockedHost: error.blockedHost } : {}) }).catch(() => {});
+        ...(hostPattern.test(error.blockedHost || '') ? { blockedHost: error.blockedHost } : {}),
+        ...(check && error.trace ? { trace: error.trace } : {}) }).catch(() => {});
   } finally {
     clearInterval(heartbeat); controller.abort();
     delete job.password; delete job.session;

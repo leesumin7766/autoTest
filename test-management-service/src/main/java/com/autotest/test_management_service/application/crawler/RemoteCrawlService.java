@@ -34,7 +34,8 @@ public class RemoteCrawlService {
     private final LocalCrawlDispatcher local;
     private static final Set<String> FAILURES=Set.of("LOGIN_FAILED","LOGIN_CONFIRMATION_REQUIRED","LOGIN_METHOD_UNSUPPORTED",
             "TARGET_UNREACHABLE","CERTIFICATE_ERROR","CRAWL_FAILED","AGENT_DISCONNECTED","CAPTURE_TOO_LARGE",
-            "LOGIN_NOT_CONFIRMED","LOCAL_RUNNER_UNAVAILABLE","CONNECTION_SCOPE_BLOCKED","PAGE_LOAD_TIMEOUT","CRAWL_LANGUAGE_RESTART_REQUIRED","SESSION_EXPIRED","SESSION_CAPTURE_CANCELED");
+            "LOGIN_NOT_CONFIRMED","LOCAL_RUNNER_UNAVAILABLE","CONNECTION_SCOPE_BLOCKED","PAGE_LOAD_TIMEOUT","CRAWL_LANGUAGE_RESTART_REQUIRED","SESSION_EXPIRED","SESSION_CAPTURE_CANCELED",
+            "LOGIN_REQUEST_BLOCKED","LOGIN_SELECTOR_INVALID","LOGIN_REJECTED");
     public RemoteCrawlService(JdbcTemplate jdbc,ObjectMapper mapper,PlaywrightSetupService setups,
             PlaywrightCredentialCipher cipher,SubmissionRepository submissions,PlatformTransactionManager manager,LocalCrawlDispatcher local) {
         this.jdbc=jdbc; this.mapper=mapper; this.setups=setups; this.cipher=cipher; this.submissions=submissions;
@@ -210,7 +211,8 @@ public class RemoteCrawlService {
     public ObjectNode status(UUID submission,long member) {
         owner(submission,member); recover();
         var rows=jdbc.query("""
-                SELECT j.*,COALESCE(a.name,'현재 서버') AS agent_name FROM playwright_crawl_jobs j LEFT JOIN crawl_agents a USING(agent_id)
+                SELECT j.job_id,j.status,j.page_count,j.screenshot_bytes,j.error_code,j.stop_reason,j.purpose,j.execution_mode,j.created_at,j.updated_at,j.check_result,j.crawl_result,
+                       j.check_trace IS NOT NULL AS has_trace,COALESCE(a.name,'현재 서버') AS agent_name FROM playwright_crawl_jobs j LEFT JOIN crawl_agents a USING(agent_id)
                 WHERE submission_id=? ORDER BY j.created_at DESC
                 """,(rs,n)->{
                     ObjectNode value=mapper.createObjectNode();
@@ -222,6 +224,7 @@ public class RemoteCrawlService {
                     value.set("result",rs.getString("check_result")==null?mapper.nullNode():parse(rs.getString("check_result")));
                     value.set("crawlResult",rs.getString("crawl_result")==null?mapper.nullNode():parse(rs.getString("crawl_result")));
                     value.put("elapsedMs",elapsed(value));
+                    value.put("hasTrace",rs.getBoolean("has_trace"));
                     value.put("resumeAvailable","CRAWL".equals(rs.getString("purpose"))&&!Set.of("QUEUED","RUNNING").contains(rs.getString("status"))&&rs.getInt("page_count")<500&&rs.getLong("screenshot_bytes")<64L*1024*1024&&(!"COMPLETED".equals(rs.getString("status"))||!"DONE".equals(rs.getString("stop_reason"))||"INCOMPLETE".equals(value.path("crawlResult").path("coverageStatus").asText())));
                     return value;
                 },submission);
@@ -238,6 +241,16 @@ public class RemoteCrawlService {
         return result;
     }
     public record PageSummary(int pageIndex,String url,String title,JsonNode screenState,JsonNode transition) { }
+    /** 연결·로그인 테스트 한 건의 과정(단계별 화면 포함). 진행 중에도 읽을 수 있다 */
+    public ObjectNode trace(UUID submission,long member,UUID job){
+        owner(submission,member);
+        var rows=jdbc.query("SELECT status,error_code,check_trace::text,check_result::text FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND purpose<>'CRAWL'",
+                (rs,n)->{ObjectNode value=mapper.createObjectNode().put("jobId",job.toString()).put("status",rs.getString(1)).put("errorCode",rs.getString(2));
+                    value.set("trace",rs.getString(3)==null?mapper.nullNode():parse(rs.getString(3)));
+                    value.set("result",rs.getString(4)==null?mapper.nullNode():parse(rs.getString(4)));return value;},job,submission);
+        if(rows.isEmpty())throw error(HttpStatus.NOT_FOUND,"CRAWL_JOB_NOT_FOUND","테스트 기록을 찾을 수 없습니다.");
+        return rows.getFirst();
+    }
     public ObjectNode menuTree(UUID submission,long member,UUID job) {
         owner(submission,member);
         var states=jdbc.query("SELECT status FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND purpose='CRAWL'",
@@ -338,6 +351,11 @@ public class RemoteCrawlService {
             if(rows.isEmpty()) throw error(HttpStatus.CONFLICT,"CRAWL_LEASE_LOST","수집이 중단되었거나 실행 권한이 만료되었습니다.");
             Active active=rows.getFirst();
             String event=body.path("event").asText();
+            if(!"CRAWL".equals(active.purpose())){
+                JsonNode incomingTrace="complete".equals(event)?body.path("result").path("trace"):body.path("trace");
+                ObjectNode clean=CheckTrace.clean(mapper,incomingTrace);
+                if(clean!=null)jdbc.update("UPDATE playwright_crawl_jobs SET check_trace=?::jsonb WHERE job_id=?",json(clean),job);
+            }
             if("page".equals(event)) {
                 if(!"CRAWL".equals(active.purpose())) throw error(HttpStatus.BAD_REQUEST,"CRAWL_EVENT_INVALID","연결·로그인 테스트는 화면을 수집하지 않습니다.");
                 storePage(job,active,body);
@@ -347,6 +365,8 @@ public class RemoteCrawlService {
                     JsonNode source=body.path("result");ObjectNode result=mapper.createObjectNode();
                     result.put("httpStatus",source.path("httpStatus").asInt()); result.put("elapsedMs",Math.max(0,Math.min(900000,source.path("elapsedMs").asInt())));
                     result.put("loginVerified","LOGIN".equals(active.purpose()) && source.path("loginVerified").asBoolean());
+                    String finalUrl=CheckTrace.plainUrl(source.path("finalUrl").asText(""));
+                    if(!finalUrl.isEmpty())result.put("finalUrl",finalUrl);
                     int http=result.path("httpStatus").asInt();
                     boolean verified="CONNECTION".equals(active.purpose()) ? http>=100 && http<=599 : result.path("loginVerified").asBoolean() && http>=200 && http<400;
                     String captured=null;

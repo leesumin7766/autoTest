@@ -411,6 +411,33 @@ class PlaywrightSetupIntegrationTest {
         assertEquals(401,completed.path("result").path("httpStatus").asInt());
         assertTrue(remote.status(id,8101).path("pages").isEmpty());
     }
+    @Test void checkTraceIsStoredCleanAndReadSeparately() throws Exception {
+        var draft=new PlaywrightSetupService.SetupRequest("https://test.example/login","NONE","","","","",true);
+        var check=remote.start(id,8101,null,"LOCAL","CONNECTION",draft).path("checks").path("CONNECTION");
+        var payload=org.mockito.ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+        org.mockito.Mockito.verify(dispatcher).dispatch(payload.capture(),org.mockito.ArgumentMatchers.any());
+        String jpeg=java.util.Base64.getEncoder().encodeToString(new byte[]{(byte)0xff,(byte)0xd8,(byte)0xff,(byte)0xe0,1,2,3});
+        var event=mapper.createObjectNode().put("event","heartbeat").put("jobId",check.path("jobId").asText()).put("claimToken",payload.getValue().path("claimToken").asText());
+        var trace=event.putObject("trace");
+        trace.putArray("steps").addObject().put("label","접속 결과 화면").put("url","https://user:pw@test.example/app?_vercel_share=secret#x").put("shot",jpeg);
+        ((com.fasterxml.jackson.databind.node.ArrayNode)trace.path("steps")).addObject().put("label","가짜 그림").put("shot","PHN2Zz4=");
+        trace.putArray("blocked").addObject().put("url","https://api.other.example/v1/auth?token=1").put("method","POST").put("reason","OTHER_SITE_REQUEST");
+        trace.putArray("checks").addObject().put("rule","서버 응답").put("ok",true).put("detail","HTTP 200");
+        mvc.perform(post("/api/internal/playwright-crawls/events").header("X-Internal-Token","local-check-test")
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(event))).andExpect(status().isOk());
+        var running=mvc.perform(get("/api/submissions/"+id+"/playwright-crawls/"+check.path("jobId").asText()+"/trace").header("X-Member-Id",8101))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        var stored=mapper.readTree(running).path("trace");
+        assertEquals("https://test.example/app",stored.path("steps").get(0).path("url").asText());
+        assertEquals(jpeg,stored.path("steps").get(0).path("shot").asText());
+        assertFalse(stored.path("steps").get(1).has("shot"),"only JPEG screenshots are kept");
+        assertEquals("https://api.other.example/v1/auth",stored.path("blocked").get(0).path("url").asText());
+        assertFalse(running.contains("secret"));
+        var list=remote.status(id,8101).path("checks").path("CONNECTION");
+        assertTrue(list.path("hasTrace").asBoolean());
+        assertFalse(list.toString().contains(jpeg),"the polled status never carries screenshots");
+        mvc.perform(get("/api/submissions/"+id+"/playwright-crawls/"+check.path("jobId").asText()+"/trace").header("X-Member-Id",9999)).andExpect(status().is4xxClientError());
+    }
     @Test void remoteLoginProbeAcceptsDraftWithoutSavingAndRequiresLoginProof() throws Exception {
         var agent=onlineAgent();
         var draft=mapper.treeToValue(request(),PlaywrightSetupService.SetupRequest.class);

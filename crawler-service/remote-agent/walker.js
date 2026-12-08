@@ -31,6 +31,9 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
   let collectionLanguage={requested:'ko',browserLocale:languageSetup.browserLocale || 'default',status:'UNCONFIRMED',detected:'unknown',switched:false};
   let authenticating = job.loginMethod === 'FORM_AUTO', blockedHost = null;
   const authPosts = new Set([new URL(options.loginUrl || job.targetUrl).pathname]);
+  // After logging in, collection starts at the page the product shows signed-in users (for example /dashboard),
+  // not at the public entry link used to reach the product.
+  const entryUrl = job.loginMethod !== 'NONE' && options.successUrl && policy.page(options.successUrl) ? options.successUrl : job.targetUrl;
   const redact = value => typeof value === 'string' ? (job.password ? value.replaceAll(job.password, '[REDACTED]') : value)
     : Array.isArray(value) ? value.map(redact) : value && typeof value === 'object'
       ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)])) : value;
@@ -52,9 +55,11 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
     await context.route('**/*', async route => {
       try {
         const request = route.request(), url = new URL(request.url());
-        const post = authenticating && loginRequest(request, authPosts, policy.origins);
+        const post = authenticating && loginRequest(request, authPosts, policy.origins, policy.related);
         if (!policy.origins.has(url.origin) && request.isNavigationRequest() && !request.frame().parentFrame() && !count && !blockedHost) blockedHost = url.host;
-        if (!policy.origins.has(url.origin) || dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !post)) return route.abort('blockedbyclient');
+        // The product's own API host (api.example.com for app.example.com) serves data; pages stay on the allowed sites.
+        const offSite = !policy.origins.has(url.origin) && (request.isNavigationRequest() || !policy.related(url.href)) && !policy.asset(request);
+        if (offSite || dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !post)) return route.abort('blockedbyclient');
         return route.continue();
       } catch { return route.abort('blockedbyclient'); }
     });
@@ -127,7 +132,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
         const initialEnd = Math.min(deadline, Date.now() + seconds * 1000);
         let response;
         for(let attempt=0;attempt<2;attempt++) {
-          try {response=await page.goto(job.targetUrl,{waitUntil:'domcontentloaded',timeout:Math.max(1,initialEnd-Date.now())});break;}
+          try {response=await page.goto(entryUrl,{waitUntil:'domcontentloaded',timeout:Math.max(1,initialEnd-Date.now())});break;}
           catch(error) {
             if(attempt || page.isClosed() || Date.now()>=initialEnd || !/ERR_ABORTED|interrupted by another navigation|context.*destroy/i.test(error.message))throw error;
             await page.waitForLoadState('domcontentloaded',{timeout:Math.max(1,Math.min(3000,initialEnd-Date.now()))}).catch(()=>{});

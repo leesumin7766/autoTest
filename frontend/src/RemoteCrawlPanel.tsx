@@ -8,7 +8,8 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 type Agent = { agentId: string; name: string; online: boolean; busy: boolean }
 export type BrowserCheck = { jobId: string; status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELED'
   agentName: string; pageCount: number; errorCode: string | null; stopReason: string | null
-  result?: { httpStatus: number; elapsedMs: number; loginVerified: boolean; blockedHost?: string; sessionCaptured?: boolean } }
+  hasTrace?: boolean
+  result?: { httpStatus: number; elapsedMs: number; loginVerified: boolean; blockedHost?: string; sessionCaptured?: boolean; finalUrl?: string } }
 type Job = BrowserCheck & { createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
 type Page = { pageIndex: number; url: string; title: string; screenState?: { screenKey?: string; readiness?: string; frames?: unknown[] }; transition?: { menuKey?: string; menuPath?: string[]; outcome?: string } }
 type View = { job: Job | null; pages: Page[]; checks?: Partial<Record<CheckType, BrowserCheck>> }
@@ -135,7 +136,7 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
 
   return <section className="remote-crawl-panel" aria-label="원격 화면 수집">
     <h3>{mode === 'REMOTE' ? '원격 실행 옵션 · 화면 수집' : '화면 수집 시작'}</h3>
-    <p>{mode === 'REMOTE' ? '원격 실행 PC에서도 위의 연결 테스트·로그인 테스트 버튼으로 같은 검사를 수행합니다.' : '현재 서버의 Playwright로 실행합니다. 별도 실행기 등록이나 설치가 필요하지 않습니다.'}</p>
+    
     {mode === 'REMOTE' && <>
     <details className="playwright-advanced"><summary>실행 PC 최초 등록 · 설치 방법</summary>
       <p>대상 제품에 접속 가능한 PC(예: 210.96.71.205)에 실행기를 설치하세요. 해당 PC는 관리 서버(예: 210.96.71.206:8080)에 접속할 수 있어야 합니다.</p>

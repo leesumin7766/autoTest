@@ -17,7 +17,10 @@ const errorMessages: Record<string, string> = {
   CONNECTION_SCOPE_BLOCKED: '다른 사이트로 이동하거나 허용 범위를 벗어났습니다. 고급 설정의 허용 사이트를 확인해 주세요.',
   SESSION_EXPIRED: '저장된 세션으로 로그인 상태가 아닙니다. 세션이 만료됐을 수 있습니다. 원격 PC에서 직접 로그인해 세션을 다시 받거나, 요청 헤더·쿠키를 새로 넣어 주세요.',
   SESSION_CAPTURE_CANCELED: '직접 로그인이 취소됐습니다. 브라우저 창이 닫혔거나 10분 안에 "로그인 완료" 버튼을 누르지 않았습니다.',
+  LOGIN_REQUEST_BLOCKED: '로그인 버튼이 다른 사이트로 로그인 요청을 보내 막았습니다. 그 사이트가 이 제품의 로그인 서버라면 허용 사이트에 추가해 주세요.',
+  LOGIN_REJECTED: '제품 서버가 계정을 거절했습니다. 아이디·비밀번호를 확인해 주세요(앞뒤 공백·따옴표·백틱이 함께 복사되지 않았는지도 확인).',
+  LOGIN_SELECTOR_INVALID: '고급 로그인 설정의 입력칸·버튼 칸에 HTML이 들어 있습니다. 비워 두거나 CSS 선택자(예: input[type="email"])를 넣어 주세요.',
 }
 export const browserCheckMessage = (code: string | null, blockedHost?: string | null) => (errorMessages[code || ''] || '테스트를 완료하지 못했습니다.')
-  + (blockedHost ? ` (이동하려던 사이트: ${blockedHost} — 로그인용 사이트라면 고급 설정의 허용 사이트에 추가하거나, 세션 로그인을 쓰세요.)` : '')
+  + (blockedHost ? ` (막힌 사이트: ${blockedHost})` : '')
 
