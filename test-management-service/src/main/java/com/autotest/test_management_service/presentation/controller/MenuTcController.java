@@ -22,6 +22,6 @@ public class MenuTcController {
 
     @PutMapping("/{set}/cases/{caseId}/context") public ResponseEntity<?> saveContext(@PathVariable UUID submission,@RequestHeader("X-Member-Id") long member,@PathVariable UUID set,@PathVariable String caseId,@RequestBody com.fasterxml.jackson.databind.JsonNode body){return ok(service.saveContext(submission,member,set,caseId,body));}
     @GetMapping("/{set}/test-plan") public ResponseEntity<?> testPlan(@PathVariable UUID submission,@RequestHeader("X-Member-Id") long member,@PathVariable UUID set){return ok(plans.view(submission,member,set));}
-    @PostMapping("/{set}/test-plan") public ResponseEntity<?> createTestPlan(@PathVariable UUID submission,@RequestHeader("X-Member-Id") long member,@PathVariable UUID set){return ok(plans.start(submission,member,set));}
+    @PostMapping("/{set}/test-plan") public ResponseEntity<?> createTestPlan(@PathVariable UUID submission,@RequestHeader("X-Member-Id") long member,@PathVariable UUID set,@RequestParam(defaultValue="false") boolean all){return ok(plans.start(submission,member,set,all));}
     @PutMapping("/{set}/decisions") public ResponseEntity<?> saveDecisions(@PathVariable UUID submission,@RequestHeader("X-Member-Id") long member,@PathVariable UUID set,@RequestBody com.fasterxml.jackson.databind.JsonNode body){return ok(service.saveDecisions(submission,member,set,body));}
 }

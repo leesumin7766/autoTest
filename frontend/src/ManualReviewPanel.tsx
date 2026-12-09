@@ -48,6 +48,7 @@ const failures: Record<string, string> = {
   PAGE_TEXT_UNAVAILABLE: '글자를 읽지 못한 페이지가 있어 Claude 검토에서 빠졌습니다.',
   CLAUDE_AUTH: 'Claude 인증에 실패했습니다. 서버의 연결 설정을 확인해 주세요.',
   CLAUDE_RATE_LIMIT: 'Claude 요청 한도에 걸렸습니다. 잠시 후 다시 시도해 주세요.',
+  CLAUDE_CREDIT_EXHAUSTED: 'Anthropic API 크레딧이 부족합니다. 충전한 뒤 다시 시도해 주세요.',
   CLAUDE_UNAVAILABLE: 'Claude 서비스에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.',
   CLAUDE_NOT_CONFIGURED: 'Claude 연결 설정이 없어 검토를 실행할 수 없습니다.',
   INPUT_TOO_LARGE: '검토 입력이 한도를 넘었습니다. 문서를 나누어 다시 등록하거나 검사 항목을 줄여 주세요.',

@@ -73,8 +73,8 @@ def fake_sdk():
     module = types.ModuleType('anthropic')
 
     class APIStatusError(Exception):
-        def __init__(self, status_code):
-            super().__init__('status')
+        def __init__(self, status_code, message='status'):
+            super().__init__(message)
             self.status_code = status_code
 
     class AuthenticationError(APIStatusError):
@@ -271,6 +271,7 @@ class ClaudeClientTest(unittest.TestCase):
             (sdk.APIStatusError(500), cc.ClaudeUnavailable),
             (sdk.APIConnectionError(), cc.ClaudeUnavailable),
             (sdk.BadRequestError(400), cc.ClaudeBadRequest),
+            (sdk.BadRequestError(400, 'Your credit balance is too low to access the Anthropic API.'), cc.ClaudeCreditExhausted),
         ]
         self.real_mode()
         for error, expected in cases:

@@ -59,14 +59,24 @@ public class TcPlanService {
         return out;
     }
 
-    public ObjectNode start(UUID submission,long member,UUID set){
+    public ObjectNode start(UUID submission,long member,UUID set){return start(submission,member,set,false);}
+
+    /** all=false keeps the features already planned for this set and asks Claude only for the failed or missing ones. */
+    public ObjectNode start(UUID submission,long member,UUID set,boolean all){
         var source=cases.status(submission,member,set).path("set");
         if(source.path("stale").asBoolean())throw error(HttpStatus.CONFLICT,"EXECUTION_SOURCE_CHANGED","메뉴트리·문서가 변경되었습니다. TC를 다시 생성하세요.");
         if(!configured())throw error(HttpStatus.SERVICE_UNAVAILABLE,"TC_PLAN_NOT_CONFIGURED","Claude 검토 서비스가 설정되지 않았습니다.");
         var crawl=jdbc.query("SELECT j.job_id FROM playwright_crawl_jobs j WHERE j.submission_id=? AND j.member_id=? AND j.purpose='CRAWL' AND j.status='COMPLETED' AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id) ORDER BY j.created_at DESC LIMIT 1",
             (rs,n)->UUID.fromString(rs.getString(1)),submission,member);
         UUID crawlJob=crawl.isEmpty()?null:crawl.getFirst();
-        var plan=mapper.createObjectNode().put("startedAt",Instant.now().toString()).put("featureCount",0).put("doneCount",0);plan.putArray("features");
+        var plan=mapper.createObjectNode().put("startedAt",Instant.now().toString()).put("featureCount",0).put("doneCount",0);var kept=plan.putArray("features");
+        if(!all){
+            var previous=jdbc.query("SELECT crawl_job_id,plan::text FROM tc_test_plans WHERE set_id=?",(rs,n)->new Object[]{rs.getString(1),rs.getString(2)},set);
+            // A different crawl means different screens: plan everything again.
+            if(!previous.isEmpty()&&Objects.equals(previous.getFirst()[0],crawlJob==null?null:crawlJob.toString()))
+                for(var feature:read((String)previous.getFirst()[1]).path("features"))if(!feature.has("error")&&feature.has("decisions"))kept.add(feature);
+            plan.put("doneCount",kept.size()).put("reusedCount",kept.size());
+        }
         int changed=jdbc.update("""
             INSERT INTO tc_test_plans(set_id,submission_id,member_id,status,crawl_job_id,plan) VALUES(?,?,?,'RUNNING',?,?::jsonb)
             ON CONFLICT(set_id) DO UPDATE SET status='RUNNING',crawl_job_id=EXCLUDED.crawl_job_id,plan=EXCLUDED.plan,updated_at=now()
@@ -89,7 +99,9 @@ public class TcPlanService {
             plan.put("featureCount",groups.size());save(set,plan,"RUNNING");
             final var shared=plan;
             var futures=new ArrayList<CompletableFuture<Void>>();
+            Set<String> done=new HashSet<>();plan.path("features").forEach(f->done.add(f.path("featureId").asText()));
             for(var entry:groups.entrySet()){
+                if(done.contains(entry.getKey()))continue;
                 var feature=features.getOrDefault(entry.getKey(),mapper.createObjectNode());
                 futures.add(CompletableFuture.runAsync(()->{
                     var result=planFeature(output.path("productName").asText(),entry.getKey(),feature,entry.getValue(),pages,crawlJob);
@@ -120,6 +132,8 @@ public class TcPlanService {
         var prerequisite=first.path("prerequisite");
         if(prerequisite.isObject())info.put("prerequisite","선행 TC "+prerequisite.path("tcId").asText()+" 통과. "+prerequisite.path("reason").asText());
         var page=pick(pages,first.path("featurePath"),feature.path("matchedMenuKeys"));
+        // Login is not a menu: its screen is the crawler's first page when that page is the login form.
+        if(page==null&&"로그인".equals(first.path("featureType").asText())&&!pages.isEmpty()&&pages.getFirst().path("url").asText().matches("(?i).*(login|signin|sign-in|auth).*"))page=pages.getFirst();
         var screen=payload.putObject("screen");
         if(page!=null){
             screen.put("url",page.path("url").asText()).put("bodyText",page.path("bodyText").asText());screen.set("menuPath",page.path("labels"));

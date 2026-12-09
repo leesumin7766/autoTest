@@ -34,7 +34,7 @@ function loginDetail(login?: { outcome: string; authStatus: number; elapsedMs: n
   return ` · 로그인 근거: ${loginOutcomes[login.outcome] || login.outcome}${login.authStatus ? ` (로그인 요청 응답 HTTP ${login.authStatus})` : ''} · ${(login.elapsedMs / 1000).toFixed(1)}초${login.path ? ` · 마지막 화면 ${login.path}` : ''}`
 }
 const reviewErrors: Record<string, string> = { REVIEW_NOT_CONFIGURED: 'Claude 검토가 설정되지 않았습니다', REVIEW_TIMEOUT: 'Claude 검토가 시간 안에 끝나지 않았습니다',
-  CLAUDE_RATE_LIMIT: 'Claude 사용 한도에 걸렸습니다', CLAUDE_NOT_CONFIGURED: 'Claude 연결 정보가 없습니다' }
+  CLAUDE_RATE_LIMIT: 'Claude 사용 한도에 걸렸습니다', CLAUDE_CREDIT_EXHAUSTED: 'Anthropic API 크레딧이 부족합니다', CLAUDE_NOT_CONFIGURED: 'Claude 연결 정보가 없습니다' }
 function ReviewList({ reviews, error }: { reviews: Review[]; error?: string }) {
   const claude = reviews.filter(review => review.by === 'CLAUDE').length
   return <details className="crawl-review-list" open={reviews.some(review => review.verdict === 'NO_RESPONSE' || review.verdict === 'UNKNOWN')}>

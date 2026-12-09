@@ -9,13 +9,13 @@ type Plan = { status: 'NONE' | 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 
 
 export const planLabels: Record<string, string> = { EXECUTE: '자동 실행', NOT_APPLICABLE: '해당 없음 제안', NEEDS_INPUT: '시험 자료 필요', MANUAL: '수동 시험' }
 const statusLabels: Record<string, string> = { NONE: '아직 없음', RUNNING: '만드는 중', COMPLETED: '완료', PARTIAL: '일부 기능 실패', FAILED: '실패', INTERRUPTED: '중단됨(만든 부분까지 반영)' }
-const errors: Record<string, string> = { CLAUDE_NOT_CONFIGURED: 'Claude 연결 설정이 없습니다.', TC_PLAN_UNAVAILABLE: 'Claude 검토 서비스에 연결하지 못했습니다.' }
+const errors: Record<string, string> = { CLAUDE_NOT_CONFIGURED: 'Claude 연결 설정이 없습니다.', TC_PLAN_UNAVAILABLE: 'Claude 검토 서비스에 연결하지 못했습니다.', CLAUDE_CREDIT_EXHAUSTED: 'Anthropic API 크레딧 부족 · 충전 후 다시 만들기', CLAUDE_RATE_LIMIT: '요청 한도 초과 · 잠시 후 다시 만들기', CLAUDE_UNAVAILABLE: 'Claude 일시 장애' }
 
 export function TestPlanPanel({ submissionId, memberId, setId, disabled }: { submissionId: string; memberId: string; setId: string; disabled: boolean }) {
   const [plan, setPlan] = useState<Plan | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), [filter, setFilter] = useState('NOT_EXECUTE')
   const url = `/api/submissions/${submissionId}/menu-test-cases/${setId}/test-plan`
-  const call = useCallback(async (method = 'GET') => {
-    const response = await fetch(url, { method, headers: { 'X-Member-Id': memberId } })
+  const call = useCallback(async (method = 'GET', all = false) => {
+    const response = await fetch(all ? `${url}?all=true` : url, { method, headers: { 'X-Member-Id': memberId } })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.message || `시험 계획을 불러오지 못했습니다. (HTTP ${response.status})`)
     setPlan(data)
@@ -26,7 +26,7 @@ export function TestPlanPanel({ submissionId, memberId, setId, disabled }: { sub
     const timer = window.setInterval(() => { void call().catch(() => undefined) }, 4000)
     return () => window.clearInterval(timer)
   }, [plan?.status, call])
-  const start = async () => { setBusy(true); setError(''); try { await call('POST') } catch (e) { setError(e instanceof Error ? e.message : '요청 실패') } finally { setBusy(false) } }
+  const start = async (all = false) => { setBusy(true); setError(''); try { await call('POST', all) } catch (e) { setError(e instanceof Error ? e.message : '요청 실패') } finally { setBusy(false) } }
   const features = plan?.plan?.features || []
   const rows = features.flatMap(feature => (feature.decisions || []).map(decision => ({ feature, decision })))
     .filter(({ decision }) => filter === 'ALL' || (filter === 'NOT_EXECUTE' ? decision.decision !== 'EXECUTE' : decision.decision === filter))
@@ -37,7 +37,8 @@ export function TestPlanPanel({ submissionId, memberId, setId, disabled }: { sub
     <p className="response-empty">TC는 템플릿에서 만들어져 제품과 딱 맞지 않습니다. 실행 전에 Claude가 기능마다 TC와 02 수집 화면을 보고 TC별로 자동 실행·해당 없음 제안·시험 자료 필요·수동 시험을 정하고, 자동 실행 TC에는 실제 화면 이름으로 쓴 절차를 붙입니다. P/F는 정하지 않습니다. TC 생성 화면에서 수행 방식을 직접 정한 TC는 계획보다 우선합니다. 계획은 다음 "시험 실행 준비"부터 반영됩니다.</p>
     {plan && !plan.configured && <p role="alert">Claude 검토 서비스가 설정되지 않아 계획을 만들 수 없습니다.</p>}
     {error && <p role="alert">{error}</p>}
-    <div className="tc-generate-toolbar"><button className="quiet-button" disabled={disabled || busy || !plan?.configured || plan.status === 'RUNNING'} onClick={() => void start()}>{plan?.status && plan.status !== 'NONE' ? '시험 계획 다시 만들기' : '시험 계획 만들기'}</button>
+    <div className="tc-generate-toolbar">{(!plan || plan.status === 'NONE' || !!failed.length || ['FAILED', 'INTERRUPTED'].includes(plan.status)) && <button className="quiet-button" disabled={disabled || busy || !plan?.configured || plan?.status === 'RUNNING'} onClick={() => void start()}>{plan && plan.status !== 'NONE' ? '못 만든 기능만 다시 만들기' : '시험 계획 만들기'}</button>}
+      {plan && plan.status !== 'NONE' && <button className="quiet-button" disabled={disabled || busy || !plan.configured || plan.status === 'RUNNING'} onClick={() => { if (window.confirm('모든 기능의 계획을 처음부터 다시 만듭니다. Claude 호출 비용이 다시 듭니다.')) void start(true) }}>전체 다시 만들기</button>}
       {plan?.status === 'RUNNING' && <span role="status"><span className="spinner" /> 기능별로 Claude가 검토하는 중입니다.</span>}</div>
     {!!Object.keys(counts).length && <p>{Object.entries(planLabels).map(([key, label]) => `${label} ${(counts[key] || 0).toLocaleString()}개`).join(' · ')}</p>}
     {!!failed.length && <p role="alert">계획을 만들지 못한 기능 {failed.length}개(기존 방식으로 실행): {failed.map(feature => `${feature.featurePath.slice(1).join(' > ')} (${errors[feature.error || ''] || feature.error})`).join(', ')}</p>}

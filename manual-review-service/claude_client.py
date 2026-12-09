@@ -58,6 +58,11 @@ class ClaudeBadRequest(ClaudeError):
     code = 'CLAUDE_BAD_REQUEST'
 
 
+class ClaudeCreditExhausted(ClaudeError):
+    # The account ran out of API credit: every call fails until someone tops it up. Not a request problem.
+    code = 'CLAUDE_CREDIT_EXHAUSTED'
+
+
 class ClaudeBadOutput(ClaudeError):
     code = 'CLAUDE_BAD_OUTPUT'
 
@@ -277,8 +282,11 @@ def _translate(call):
         raise ClaudeRateLimit() from None
     except anthropic.BadRequestError as error:
         # Only the message's wording is checked; it is never kept or logged.
-        if 'prompt is too long' in str(error).lower():
+        text = str(error).lower()
+        if 'prompt is too long' in text:
             raise ClaudeInputTooLarge() from None
+        if 'credit balance' in text:
+            raise ClaudeCreditExhausted() from None
         raise ClaudeBadRequest() from None
     except anthropic.APIConnectionError:
         raise ClaudeUnavailable() from None
