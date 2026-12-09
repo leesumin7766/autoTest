@@ -37,7 +37,7 @@ const reviewErrors: Record<string, string> = { REVIEW_NOT_CONFIGURED: 'Claude �
   CLAUDE_RATE_LIMIT: 'Claude 사용 한도에 걸렸습니다', CLAUDE_NOT_CONFIGURED: 'Claude 연결 정보가 없습니다' }
 function ReviewList({ reviews, error }: { reviews: Review[]; error?: string }) {
   const claude = reviews.filter(review => review.by === 'CLAUDE').length
-  return <details className="crawl-review-list" open={reviews.some(review => review.verdict === 'DEFECT' || review.verdict === 'UNKNOWN')}>
+  return <details className="crawl-review-list" open={reviews.some(review => review.verdict === 'NO_RESPONSE' || review.verdict === 'UNKNOWN')}>
     <summary>스스로 판단하지 못한 항목 검토 <span>{reviews.length}건{claude ? ` · Claude ${claude}건` : ''}</span></summary>
     {error && <p className="error-copy">{reviewErrors[error] || `Claude 검토를 받지 못했습니다 (${error})`}. 해당 항목은 미완료로 남겨 두었습니다.</p>}
     <ul>{reviews.map((review, index) => <li key={index}>
@@ -68,7 +68,7 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
   const activeJob = [view.job, ...Object.values(view.checks || {})].find(job => job?.status === 'QUEUED' || job?.status === 'RUNNING')
   const active = Boolean(activeJob)
   const confirmedPages = view.pages.filter(page => page.screenState?.readiness === 'READY' && page.transition?.outcome === 'CONFIRMED')
-  const reviewedPages = view.pages.filter(page => ['EXPECTED','DEFECT'].includes(page.transition?.review?.verdict || ''))
+  const reviewedPages = view.pages.filter(page => ['EXPECTED','NO_RESPONSE'].includes(page.transition?.review?.verdict || ''))
   const diagnosticPages = view.pages.filter(page => !reviewedPages.includes(page) && (page.screenState?.readiness === 'LOAD_TIMEOUT' || ['LOAD_TIMEOUT','NO_STATE_CHANGE'].includes(page.transition?.outcome || '')))
   const savedCount = Math.max(view.job?.pageCount || 0,view.pages.length)
   const unknownCount = savedCount-confirmedPages.length-diagnosticPages.length-reviewedPages.length
@@ -225,7 +225,7 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
     {view.pages.length > 0 && <details><summary>수집한 화면 · 근거 보기 ({view.pages.length}개)</summary><ul className="crawl-page-list">{view.pages.map(page => <li key={page.pageIndex}>
       <button type="button" disabled={busy} onClick={() => void showPage(page)}>{page.pageIndex + 1}. {page.title || '제목 없음'} · 화면·근거 보기</button>
       <small>{page.transition?.menuPath?.join(' → ') || '시작 화면'} · {page.screenState?.readiness === 'LOAD_TIMEOUT' ? '로딩 미완료 · 진단 캡처'
-        : page.transition?.review && ['EXPECTED','DEFECT'].includes(page.transition.review.verdict) ? `Claude 검토: ${reviewLabels[page.transition.review.verdict]} — ${page.transition.review.reason}`
+        : page.transition?.review && ['EXPECTED','NO_RESPONSE'].includes(page.transition.review.verdict) ? `Claude 검토: ${reviewLabels[page.transition.review.verdict]} — ${page.transition.review.reason}`
         : page.transition?.outcome === 'NO_STATE_CHANGE' ? '클릭 후 변화 미확인'
         : page.screenState?.readiness === 'READY' ? '로딩 완료 확인' : '이전 수집 · 상태 근거 없음'}</small>
       <small>{page.url}</small></li>)}</ul></details>}

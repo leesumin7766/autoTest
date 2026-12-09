@@ -50,7 +50,7 @@ docker compose --profile manual-review up -d test-management-service manual-revi
 
 CPU 전용 Python 3.11 이미지에 PaddlePaddle 3.2.2·PaddleOCR 3.6.0을 설치하고 공식 모델을 빌드 때 받는다. 모델 준비 단계는 코드 변경과 분리해 캐시한다. 실행 시 호스트 포트 없이 internal 전용 Docker 망(`manual_review`)에서 TMS·Ollama와 통신한다. 2026-12-07 결정에 따라 Claude API 호출용으로 외부 통신이 가능한 `manual_review_egress` 망을 추가로 붙였다. 비루트 사용자·capability 제거를 적용했다. 모든 의존성의 보안 감사를 의미하지는 않는다.
 `MANUAL_REVIEW_QWEN_MODEL` 기본값은 기존 `qwen3:4b`다. 05의 EXECUTION_QWEN_MODEL 설정은 변경하지 않는다.
-2026-12-07 결정: 매뉴얼 결함 검토는 Claude Opus(`MANUAL_REVIEW_CLAUDE_MODEL`, 기본 `claude-opus-5-5`)를 사용하며 외부 전송을 허용한다. 05 시험 실행·메뉴트리 흐름은 기존 정책을 유지한다. 이번 단계에서 실제로 된 것은 `claude_client.py`(설정·기준 지문·구조화 호출·배치 도구·mock 모드)와 외부망 연결뿐이다. 06 검토 로직은 아직 Claude를 호출하지 않는다. `MANUAL_REVIEW_CLAUDE_MODE` 기본값 `mock`은 네트워크를 쓰지 않는다. `real`은 `ANTHROPIC_API_KEY`가 있을 때만 호출하며, 없으면 호출 시 `CLAUDE_NOT_CONFIGURED`로 실패한다. 원문·추출문·프롬프트·응답 본문과 비밀 값은 로그에 출력하지 않는다. 입력 임시 파일은 종료 후 정리한다.
+2026-12-07 결정: 매뉴얼 결함 검토는 Claude Opus(등급 배정 `claude_models.py`의 `manual-review` → `opus`, 기본 `claude-opus-5-5`)를 사용하며 외부 전송을 허용한다. 05 시험 실행·메뉴트리 흐름은 기존 정책을 유지한다. 이번 단계에서 실제로 된 것은 `claude_client.py`(설정·기준 지문·구조화 호출·배치 도구·mock 모드)와 외부망 연결뿐이다. 06 검토 로직은 아직 Claude를 호출하지 않는다. `MANUAL_REVIEW_CLAUDE_MODE` 기본값 `mock`은 네트워크를 쓰지 않는다. `real`은 `ANTHROPIC_API_KEY`가 있을 때만 호출하며, 없으면 호출 시 `CLAUDE_NOT_CONFIGURED`로 실패한다. 원문·추출문·프롬프트·응답 본문과 비밀 값은 로그에 출력하지 않는다. 입력 임시 파일은 종료 후 정리한다.
 V28/V29를 추가하고 기존 마이그레이션은 수정하지 않는다. 모든 API에서 회원 소유권과 작업 ID 범위를 확인한다. 회원 헤더는 기존 프로젝트의 개발용 인증 정책을 따른다. 운영 V29 적용 전 custom-format 백업을 생성하고 pg_restore --list로 확인했다.
 
 API:

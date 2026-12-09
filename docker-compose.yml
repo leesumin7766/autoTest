@@ -207,7 +207,12 @@ services:
       # Claude: mock (default, no network) or real. ANTHROPIC_API_KEY is read only in real mode. CLAUDE_API_KEY in .env is accepted as the same key.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-${CLAUDE_API_KEY:-}}
       MANUAL_REVIEW_CLAUDE_MODE: ${MANUAL_REVIEW_CLAUDE_MODE:-mock}
-      MANUAL_REVIEW_CLAUDE_MODEL: ${MANUAL_REVIEW_CLAUDE_MODEL:-claude-opus-5-5}
+      # Claude 등급(haiku/sonnet/opus)·용도 배정은 manual-review-service/claude_models.py 한 곳에 있다. 비워 두면 코드 기본값.
+      CLAUDE_USE_MANUAL_REVIEW: ${CLAUDE_USE_MANUAL_REVIEW:-}
+      CLAUDE_USE_CRAWL_REVIEW: ${CLAUDE_USE_CRAWL_REVIEW:-}
+      CLAUDE_MODEL_HAIKU: ${CLAUDE_MODEL_HAIKU:-}
+      CLAUDE_MODEL_SONNET: ${CLAUDE_MODEL_SONNET:-}
+      CLAUDE_MODEL_OPUS: ${CLAUDE_MODEL_OPUS:-}
       OCR_CPU_THREADS: "4"
       OMP_NUM_THREADS: "4"
       MKL_NUM_THREADS: "4"

@@ -47,7 +47,7 @@ public class RemoteCrawlService {
     private final ExecutorService reviewer=Executors.newFixedThreadPool(2);
     private final ConcurrentHashMap<UUID,CompletableFuture<ObjectNode>> reviews=new ConcurrentHashMap<>();
     static final Set<String> REVIEW_KINDS=Set.of("NO_STATE_CHANGE","LOAD_TIMEOUT","NAVIGATION_FAILED");
-    static final Set<String> REVIEW_VERDICTS=Set.of("EXPECTED","RETRY","DEFECT","UNKNOWN");
+    static final Set<String> REVIEW_VERDICTS=Set.of("EXPECTED","RETRY","NO_RESPONSE","UNKNOWN");
     private static final Set<String> FAILURES=Set.of("LOGIN_FAILED","LOGIN_CONFIRMATION_REQUIRED","LOGIN_METHOD_UNSUPPORTED",
             "TARGET_UNREACHABLE","CERTIFICATE_ERROR","CRAWL_FAILED","AGENT_DISCONNECTED","CAPTURE_TOO_LARGE",
             "LOGIN_NOT_CONFIRMED","LOCAL_RUNNER_UNAVAILABLE","CONNECTION_SCOPE_BLOCKED","PAGE_LOAD_TIMEOUT","CRAWL_LANGUAGE_RESTART_REQUIRED","SESSION_EXPIRED","SESSION_CAPTURE_CANCELED",

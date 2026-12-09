@@ -23,7 +23,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
   let count = job.resume?.pageCount || 0, bytes = job.resume?.bytes || 0, depthLimited = false, incomplete = 0, failed = 0, noChange = 0;
   const prior = new Map();
   for (const page of job.resume?.pages || []) prior.set(page.transition?.menuKey || '', page);
-  const settled = page => ['EXPECTED', 'DEFECT'].includes(page.transition?.review?.verdict);
+  const settled = page => ['EXPECTED', 'NO_RESPONSE'].includes(page.transition?.review?.verdict);
   const pendingPrior = new Set([...prior].filter(([,page]) => (page.screenState?.readiness !== 'READY' || page.transition?.outcome !== 'CONFIRMED') && !settled(page)).map(([key]) => key));
   const uniqueScreens = new Set();
   for (const page of prior.values()) if(page.screenState?.readiness === 'READY' && page.transition?.outcome === 'CONFIRMED')uniqueScreens.add(page.screenState.screenKey);
@@ -216,21 +216,33 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
       const byId = new Map((Array.isArray(answer?.verdicts) ? answer.verdicts : []).map(verdict => [verdict.id, verdict]));
       for (const anomaly of anomalies) {
         const verdict = byId.get(anomaly.id);
-        if (!verdict || !['EXPECTED', 'RETRY', 'DEFECT', 'UNKNOWN'].includes(verdict.verdict)) continue;
-        const note = { by: 'CLAUDE', verdict: verdict.verdict, reason: String(verdict.reason || '').slice(0, 400) };
-        if (verdict.verdict === 'RETRY') {
+        if (!verdict || !['EXPECTED', 'RETRY', 'NO_RESPONSE', 'UNKNOWN'].includes(verdict.verdict)) continue;
+        let decided = verdict.verdict, reason = String(verdict.reason || ''), wait = Number(verdict.waitSeconds) || 0, other = verdict.fromOtherScreen;
+        // "정상 동작" hides an item from the incomplete list, so it is accepted only when the crawler can check it:
+        // the clicked menu links to the screen being shown. Otherwise a loading item is retried and the rest stay open.
+        if (decided === 'EXPECTED' && !anomaly.provable) {
+          if (anomaly.payload.kind === 'LOAD_TIMEOUT') {
+            decided = 'RETRY'; wait = 10; other = false;
+            reason = `Claude는 정상으로 봤지만 수집기가 확인할 근거가 없어 10초 더 기다려 다시 확인했습니다. (Claude: ${reason})`;
+          } else {
+            decided = 'UNKNOWN';
+            reason = `Claude는 정상 동작으로 봤지만 메뉴가 지금 화면을 가리킨다는 근거가 없어 판단 불가로 남깁니다. (Claude: ${reason})`;
+          }
+        }
+        const note = { by: 'CLAUDE', verdict: decided, reason: reason.slice(0, 400) };
+        if (decided === 'RETRY') {
           settle(anomaly);
           if (anomaly.page) held.splice(held.indexOf(anomaly.page), 1);
-          const source = verdict.fromOtherScreen ? otherSource(anomaly.item) : null;
+          const source = other ? otherSource(anomaly.item) : null;
           visited.delete(anomaly.item.via.menuKey);
           queue.push({ ...(source ? fromSource(source, anomaly.item) : anomaly.item), recheck: undefined, reviewRetry: true,
-            reviewKind: anomaly.payload.kind, review: note, extraWait: Math.max(0, Math.min(30, Number(verdict.waitSeconds) || 0)) * 1000 });
+            reviewKind: anomaly.payload.kind, review: note, extraWait: Math.max(0, Math.min(30, wait)) * 1000 });
           continue;
         }
         if (anomaly.page) anomaly.page.transition = { ...anomaly.page.transition, review: note };
         if (anomaly.entry) anomaly.entry.review = note;
         reviews.push({ path: anomaly.item.via?.path || [], kind: anomaly.payload.kind, ...note });
-        if (verdict.verdict !== 'UNKNOWN') settle(anomaly);
+        if (decided !== 'UNKNOWN') settle(anomaly);
       }
     };
     for (;;) {
@@ -376,7 +388,9 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
       if (anomalyKind) {
         // Held until the review so the verdict is stored with the page.
         held.push(pagePayload);
-        anomalies.push({ id: `a${anomalies.length + 1}`, item, counter: anomalyKind === 'LOAD_TIMEOUT' ? 'incomplete' : 'noChange', page: pagePayload,
+        // Proof for "정상 동작": the clicked menu itself links to the screen being shown.
+        const provable = anomalyKind === 'NO_STATE_CHANGE' && menu.some(node => node.menuKey === item.via.menuKey && node.url && node.url === current);
+        anomalies.push({ id: `a${anomalies.length + 1}`, item, provable, counter: anomalyKind === 'LOAD_TIMEOUT' ? 'incomplete' : 'noChange', page: pagePayload,
           payload: { kind: anomalyKind, reason: outcome, stage: 'WAIT_SCREEN', ...await snapshot(item) } });
       } else {
         await onPage({ ...pagePayload, pageIndex: count });

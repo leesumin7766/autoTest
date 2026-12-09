@@ -102,7 +102,8 @@ class ClaudeClientTest(unittest.TestCase):
     def setUp(self):
         self.env = patch.dict(os.environ, {}, clear=False)
         self.env.start()
-        for name in ('MANUAL_REVIEW_CLAUDE_MODE', 'MANUAL_REVIEW_CLAUDE_MODEL', 'ANTHROPIC_API_KEY'):
+        for name in ('MANUAL_REVIEW_CLAUDE_MODE', 'ANTHROPIC_API_KEY', 'CLAUDE_USE_MANUAL_REVIEW', 'CLAUDE_USE_CRAWL_REVIEW',
+                     'CLAUDE_MODEL_HAIKU', 'CLAUDE_MODEL_SONNET', 'CLAUDE_MODEL_OPUS'):
             os.environ.pop(name, None)
 
     def tearDown(self):
@@ -166,9 +167,9 @@ class ClaudeClientTest(unittest.TestCase):
 
     def test_fingerprint_follows_model_and_mode_but_not_unrelated_env(self):
         base = cc.claude_fingerprint()
-        os.environ['MANUAL_REVIEW_CLAUDE_MODEL'] = 'claude-other-model'
+        os.environ['CLAUDE_USE_MANUAL_REVIEW'] = 'sonnet'
         self.assertNotEqual(base, cc.claude_fingerprint())
-        os.environ.pop('MANUAL_REVIEW_CLAUDE_MODEL')
+        os.environ.pop('CLAUDE_USE_MANUAL_REVIEW')
         os.environ['MANUAL_REVIEW_CLAUDE_MODE'] = 'real'
         self.assertNotEqual(base, cc.claude_fingerprint())
 

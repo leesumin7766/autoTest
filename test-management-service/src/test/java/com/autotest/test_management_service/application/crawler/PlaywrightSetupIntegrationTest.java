@@ -470,7 +470,7 @@ class PlaywrightSetupIntegrationTest {
         var done=mapper.createObjectNode().put("event","complete").put("stopReason","DONE");
         var result=done.putObject("result");
         var list=result.putArray("reviews");
-        list.addObject().put("by","CLAUDE").put("verdict","DEFECT").put("kind","NO_STATE_CHANGE").put("reason","r".repeat(900)).putArray("path").add("메뉴").add("고장");
+        list.addObject().put("by","CLAUDE").put("verdict","NO_RESPONSE").put("kind","NO_STATE_CHANGE").put("reason","r".repeat(900)).putArray("path").add("메뉴").add("고장");
         list.addObject().put("by","SOMEONE").put("verdict","EXPECTED").put("kind","NO_STATE_CHANGE").put("reason","x").putArray("path");
         result.putObject("reviewUsage").put("input",1200).put("output",80);
         result.put("reviewError","not a code");

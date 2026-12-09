@@ -31,7 +31,7 @@ class CrawlReviewTest(unittest.TestCase):
         request = cr.clean({'items': [item(), item(id='a2', kind='LOAD_TIMEOUT')]})
         answers = cr.verdicts(request, {'verdicts': [
             {'id': 'a1', 'verdict': 'EXPECTED', 'reason': '현재 화면 메뉴', 'waitSeconds': 20, 'fromOtherScreen': True},
-            {'id': 'zz', 'verdict': 'DEFECT', 'reason': '', 'waitSeconds': 0, 'fromOtherScreen': False}]})
+            {'id': 'zz', 'verdict': 'NO_RESPONSE', 'reason': '', 'waitSeconds': 0, 'fromOtherScreen': False}]})
         self.assertEqual([a['id'] for a in answers], ['a1', 'a2'])
         self.assertEqual(answers[0], {'id': 'a1', 'verdict': 'EXPECTED', 'reason': '현재 화면 메뉴', 'waitSeconds': 0, 'fromOtherScreen': False})
         self.assertEqual(answers[1]['verdict'], 'UNKNOWN')
@@ -43,6 +43,11 @@ class CrawlReviewTest(unittest.TestCase):
             result = cr.review({'product': 'p', 'items': [item()]})
         self.assertEqual(result['verdicts'][0]['verdict'], 'UNKNOWN')
         self.assertEqual(result['promptVersion'], cr.PROMPT_VERSION)
+        self.assertEqual(result['model'], 'claude-haiku-5-5', '02 uses the crawl-review tier (Haiku by default)')
+
+    def test_defect_is_not_a_crawl_verdict(self):
+        self.assertNotIn('DEFECT', cr.VERDICTS)
+        self.assertNotIn('DEFECT', cr.SCHEMA['properties']['verdicts']['items']['properties']['verdict']['enum'])
 
 
 if __name__ == '__main__':

@@ -27,7 +27,7 @@ export function CapturedMenuTreePanel({ base, jobId, memberId, busy, showPage }:
   const render = (nodes: Node[]) => <ul className="captured-menu-tree">{nodes.map(node => <li key={node.nodeId}>
     <div><strong>{node.title}</strong> <span className={`menu-observation-${node.status.toLowerCase()}`}>
       {({ CAPTURED: '클릭 후 화면 확인', GROUP: '메뉴 그룹', UNVISITED: '메뉴만 발견됨', UNVERIFIED: '이전 수집 · 이동 근거 없음',
-        LOAD_TIMEOUT: '로딩 미완료', NO_STATE_CHANGE: '클릭 후 변화 미확인', REVIEW_EXPECTED: 'Claude 검토: 정상 동작', REVIEW_DEFECT: 'Claude 검토: 결함 의심' } as Record<string,string>)[node.status] || node.status}</span>
+        LOAD_TIMEOUT: '로딩 미완료', NO_STATE_CHANGE: '클릭 후 변화 미확인', REVIEW_EXPECTED: 'Claude 검토: 정상 동작', REVIEW_NO_RESPONSE: 'Claude 검토: 제품 반응 없음 · 05에서 확인' } as Record<string,string>)[node.status] || node.status}</span>
       {node.kind === 'TAB' && <small> · 탭</small>}
       {node.pageIndex !== undefined && <button type="button" className="text-button" disabled={busy}
         onClick={() => void showPage({ pageIndex: node.pageIndex!, title: node.title, url: node.url })}>연결 화면 보기</button>}

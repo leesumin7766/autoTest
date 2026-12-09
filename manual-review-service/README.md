@@ -109,7 +109,8 @@ Compose가 요구하는 S3 인증 변수와 내부 토큰도 설정되어 있어
 | `MANUAL_REVIEW_QWEN_MODEL` | `qwen3:4b` |
 | `MANUAL_REVIEW_CLAUDE_MODE` | `mock`(네트워크 미사용·가짜 응답). `real`이면 `ANTHROPIC_API_KEY` 필요, 없으면 호출 시 `CLAUDE_NOT_CONFIGURED` |
 | `ANTHROPIC_API_KEY` | `real` 모드에서만 SDK가 읽는다. 코드·이미지에 넣지 않는다 |
-| `MANUAL_REVIEW_CLAUDE_MODEL` | `claude-opus-5-5` |
+| `CLAUDE_USE_MANUAL_REVIEW` / `CLAUDE_USE_CRAWL_REVIEW` | 비우면 `opus` / `haiku` (등급·배정: `claude_models.py`) |
+| `CLAUDE_MODEL_HAIKU` / `_SONNET` / `_OPUS` | 비우면 `claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-opus-5-5` |
 | `OCR_CPU_THREADS` | `4` |
 | `OMP_NUM_THREADS`, `MKL_NUM_THREADS` | Docker 이미지/Compose에서 각각 `4` |
 | `OCR_FORCE_ALL_PAGES` | `1`이면 텍스트층이 있어도 모든 페이지를 OCR. 기본 미설정이며 Compose에 노출하지 않은 진단용 옵션 |

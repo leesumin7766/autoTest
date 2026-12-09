@@ -12,12 +12,14 @@ import os
 import re
 from pathlib import Path
 
+import claude_models
+
 CLAUDE_PROMPT_VERSION = 'claude-review-v1'
-DEFAULT_MODEL = 'claude-opus-5-5'
+DEFAULT_MODEL = claude_models.Opus.default_id  # 06 의 기본 등급. 등급·용도 배정은 claude_models.py
 DEFAULT_MAX_TOKENS = 16000
 # Calls above this many output tokens use the streaming endpoint (long outputs can exceed the non-streaming limit).
 STREAM_ABOVE_MAX_TOKENS = 16000
-FALLBACK_BETA = 'server-side-fallback-2026-07-01'
+FALLBACK_BETA = claude_models.FALLBACK_BETA
 CACHE_CONTROL = {'type': 'ephemeral', 'ttl': '1h'}
 FORBIDDEN_PARAMS = frozenset({'thinking', 'temperature', 'top_p', 'top_k', 'fallbacks', 'betas'})
 _CRITERIA_PATH = Path(__file__).with_name('defect-criteria.md')
@@ -98,8 +100,15 @@ def _mode():
     return mode
 
 
-def _model():
-    return (os.getenv('MANUAL_REVIEW_CLAUDE_MODEL') or DEFAULT_MODEL).strip() or DEFAULT_MODEL
+def _tier(use='manual-review'):
+    try:
+        return claude_models.for_use(use)
+    except ValueError as error:
+        raise ClaudeNotConfigured(str(error)) from None
+
+
+def _model(use='manual-review'):
+    return _tier(use).id
 
 
 def current_mode():
@@ -107,8 +116,8 @@ def current_mode():
     return _mode_raw()
 
 
-def current_model():
-    return _model()
+def current_model(use='manual-review'):
+    return _model(use)
 
 
 def defect_criteria():
@@ -188,14 +197,14 @@ def _user_blocks(user_content):
     return user_content
 
 
-def build_message_params(system_blocks, user_content, schema, effort='medium', max_tokens=DEFAULT_MAX_TOKENS):
+def build_message_params(system_blocks, user_content, schema, effort='medium', max_tokens=DEFAULT_MAX_TOKENS, use='manual-review'):
     """Messages API params shared by sync calls and batch items. No thinking, sampling or fallback keys."""
     _check_schema_root(schema)
     user_content = _user_blocks(user_content)
     if not isinstance(max_tokens, int) or max_tokens <= 0:
         raise ValueError('max_tokens must be a positive integer')
     return {
-        'model': _model(),
+        'model': _model(use),
         'max_tokens': max_tokens,
         'system': _system(system_blocks),
         'messages': [{'role': 'user', 'content': user_content}],
@@ -308,28 +317,29 @@ def _mock_fill(schema):
     return None
 
 
-def _stream_message(client, params):
+def _stream_message(client, params, options):
     # Streaming returns the same final Message object; the caller parses it like a non-streaming response.
-    with client.beta.messages.stream(**params, betas=[FALLBACK_BETA], fallbacks='default') as stream:
+    with client.beta.messages.stream(**params, **options) as stream:
         return stream.get_final_message()
 
 
-def structured_call(system_blocks, user_content, schema, effort='medium', max_tokens=DEFAULT_MAX_TOKENS):
+def structured_call(system_blocks, user_content, schema, effort='medium', max_tokens=DEFAULT_MAX_TOKENS, use='manual-review'):
     """Synchronous structured call. Returns {"data", "usage", "model"}; raises ClaudeError subclasses.
 
     max_tokens above STREAM_ABOVE_MAX_TOKENS uses the streaming endpoint; smaller values keep the plain call.
     """
-    params = build_message_params(system_blocks, user_content, schema, effort, max_tokens)
+    params = build_message_params(system_blocks, user_content, schema, effort, max_tokens, use)
+    # 등급마다 다른 호출 옵션(서버 측 대체 모델 등)은 등급 클래스가 정한다.
+    options = _tier(use).call_options()
     if _mode() == 'mock':
         result = {'data': _mock_fill(schema), 'usage': dict(_ZERO_USAGE), 'model': params['model']}
     else:
         client = _get_client()
         # Beta endpoint carries the refusal fallback. Batches never use it (see submit_batch).
         if max_tokens > STREAM_ABOVE_MAX_TOKENS:
-            message = _translate(lambda: _stream_message(client, params))
+            message = _translate(lambda: _stream_message(client, params, options))
         else:
-            message = _translate(lambda: client.beta.messages.create(
-                **params, betas=[FALLBACK_BETA], fallbacks='default'))
+            message = _translate(lambda: client.beta.messages.create(**params, **options))
         result = {'data': _parse_message(message, schema), 'usage': _usage(message),
                   'model': _field(message, 'model') or params['model']}
     log.info('claude call ok model=%s usage=%s', result['model'], result['usage'])

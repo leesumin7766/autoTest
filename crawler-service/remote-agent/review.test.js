@@ -49,8 +49,8 @@ const last = page => page.transition?.menuPath?.at(-1);
 const answer = (payload, verdict, extra = {}) => ({ verdicts: payload.items.map(item => ({ id: item.id, verdict: item.menuPath.at(-1) === '고장 메뉴' ? verdict : 'UNKNOWN',
   reason: '다른 화면에서도 눌러도 아무 변화가 없다', waitSeconds: 0, fromOtherScreen: false, ...extra })), usage: { input: 1200, output: 80, cacheRead: 0, cacheWrite: 0 } });
 
-test('a menu pointing at the current screen is settled by clicking it from another screen; a dead menu goes to Claude; logout is clicked last', { timeout: 120000 }, async () => {
-  const { result, pages, asked, calls } = await run(payload => answer(payload, 'DEFECT'));
+test('a menu pointing at the current screen is settled by clicking it from another screen; a dead menu goes to Claude and is recorded as no response; logout is clicked last', { timeout: 120000 }, async () => {
+  const { result, pages, asked, calls } = await run(payload => answer(payload, 'NO_RESPONSE'));
   assert.equal(asked.length, 1, 'one review per run');
   assert.deepEqual(asked[0].items.map(item => item.menuPath.at(-1)), ['고장 메뉴'], 'only what the crawler could not settle is sent');
   const item = asked[0].items[0];
@@ -58,8 +58,8 @@ test('a menu pointing at the current screen is settled by clicking it from anoth
   assert.ok(Buffer.from(item.image, 'base64').subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), 'a masked JPEG screenshot is attached');
   assert.ok(!JSON.stringify(asked).includes('right-secret'));
   assert.ok(result.reviews.some(review => review.by === 'RECHECK' && review.path.at(-1) === '대시보드' && review.verdict === 'EXPECTED'));
-  assert.ok(result.reviews.some(review => review.by === 'CLAUDE' && review.path.at(-1) === '고장 메뉴' && review.verdict === 'DEFECT'));
-  assert.equal(pages.find(page => last(page) === '고장 메뉴').transition.review.verdict, 'DEFECT');
+  assert.ok(result.reviews.some(review => review.by === 'CLAUDE' && review.path.at(-1) === '고장 메뉴' && review.verdict === 'NO_RESPONSE'));
+  assert.equal(pages.find(page => last(page) === '고장 메뉴').transition.review.verdict, 'NO_RESPONSE');
   assert.equal(result.noChangeCount, 0); assert.equal(result.coverageStatus, 'COMPLETE');
   assert.equal(result.reviewUsage.input, 1200);
   // Logout: exactly once, as the very last screen, after every other menu.
@@ -94,4 +94,13 @@ test('a rejected login during collection carries the login response as evidence'
     assert.equal(error.login.path, '/login');
     return true;
   });
+});
+
+test('Claude calling a dead menu "expected" is not accepted without proof: it stays open as unknown', { timeout: 120000 }, async () => {
+  const { result, pages } = await run(payload => answer(payload, 'EXPECTED'));
+  const review = result.reviews.find(item => item.path.at(-1) === '고장 메뉴');
+  assert.equal(review.verdict, 'UNKNOWN');
+  assert.match(review.reason, /근거가 없어 판단 불가/);
+  assert.equal(result.noChangeCount, 1); assert.equal(result.coverageStatus, 'INCOMPLETE');
+  assert.equal(pages.find(page => last(page) === '고장 메뉴').transition.review.verdict, 'UNKNOWN');
 });
