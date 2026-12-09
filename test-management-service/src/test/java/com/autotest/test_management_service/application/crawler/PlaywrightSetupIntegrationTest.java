@@ -438,6 +438,57 @@ class PlaywrightSetupIntegrationTest {
         assertFalse(list.toString().contains(jpeg),"the polled status never carries screenshots");
         mvc.perform(get("/api/submissions/"+id+"/playwright-crawls/"+check.path("jobId").asText()+"/trace").header("X-Member-Id",9999)).andExpect(status().is4xxClientError());
     }
+    @Test void crawlReviewIsRelayedAndOnlyCleanVerdictsAndLoginEvidenceAreStored() throws Exception {
+        UUID job=UUID.randomUUID(), token=UUID.randomUUID();
+        String digest=jdbc.queryForObject("SELECT verified_document_digest FROM submission_ai_deliveries WHERE submission_id=?",String.class,id);
+        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,page_count,execution_mode,purpose,claim_token,lease_expires_at) VALUES (?,?,8101,'RUNNING',?::jsonb,?,0,'LOCAL','CRAWL',?,now()+interval '1 minute')",
+                job,id,"{\"targetUrl\":\"https://test.example/\",\"automation\":{\"maxPages\":10,\"allowedOrigins\":[],\"excludePaths\":[],\"includePaths\":[]}}",digest,token);
+        java.util.function.Function<com.fasterxml.jackson.databind.node.ObjectNode,com.fasterxml.jackson.databind.JsonNode> send=event->{
+            try{return mapper.readTree(mvc.perform(post("/api/internal/playwright-crawls/events").header("X-Internal-Token","local-check-test")
+                    .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(event.put("jobId",job.toString()).put("claimToken",token.toString()))))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));}
+            catch(Exception failure){throw new IllegalStateException(failure);}
+        };
+        var ask=mapper.createObjectNode().put("event","review").put("product","https://test.example");
+        ask.putArray("items").addObject().put("id","a1").put("kind","NO_STATE_CHANGE");
+        var started=send.apply(ask);
+        com.fasterxml.jackson.databind.JsonNode answer=started;
+        if(started.path("reviewing").asBoolean()){
+            for(int i=0;i<100&&!answer.path("done").asBoolean();i++){Thread.sleep(100);answer=send.apply(mapper.createObjectNode().put("event","review-result"));}
+            assertTrue(answer.path("done").asBoolean(),"the review always ends (verdicts or an error code)");
+        }
+        assertTrue(answer.has("error")||answer.has("verdicts"));
+        String jpeg=java.util.Base64.getEncoder().encodeToString(new byte[]{(byte)0xff,(byte)0xd8,(byte)0xff,(byte)0xe0,1,2,3});
+        var page=mapper.createObjectNode().put("event","page").put("pageIndex",0).put("url","https://test.example/a").put("title","A").put("bodyText","a").put("screenshot",jpeg);
+        page.putArray("elements");page.putArray("links");
+        page.putObject("screenState").put("screenKey","e".repeat(64)).put("readiness","READY");
+        page.putObject("transition").put("outcome","NO_STATE_CHANGE").put("menuKey","f".repeat(64)).putObject("review").put("by","CLAUDE").put("verdict","EXPECTED").put("reason","현재 화면 메뉴").put("extra","x");
+        send.apply(page);
+        var stored=mapper.readTree(jdbc.queryForObject("SELECT nav_transition::text FROM playwright_crawl_pages WHERE job_id=?",String.class,job)).path("review");
+        assertEquals("EXPECTED",stored.path("verdict").asText());
+        assertFalse(stored.has("extra"),"only the known review fields are kept");
+        var done=mapper.createObjectNode().put("event","complete").put("stopReason","DONE");
+        var result=done.putObject("result");
+        var list=result.putArray("reviews");
+        list.addObject().put("by","CLAUDE").put("verdict","DEFECT").put("kind","NO_STATE_CHANGE").put("reason","r".repeat(900)).putArray("path").add("메뉴").add("고장");
+        list.addObject().put("by","SOMEONE").put("verdict","EXPECTED").put("kind","NO_STATE_CHANGE").put("reason","x").putArray("path");
+        result.putObject("reviewUsage").put("input",1200).put("output",80);
+        result.put("reviewError","not a code");
+        send.apply(done);
+        var summary=mapper.readTree(jdbc.queryForObject("SELECT crawl_result::text FROM playwright_crawl_jobs WHERE job_id=?",String.class,job));
+        assertEquals(1,summary.path("reviews").size());
+        assertEquals(400,summary.path("reviews").get(0).path("reason").asText().length());
+        assertEquals(1200,summary.path("reviewUsage").path("input").asInt());
+        assertFalse(summary.has("reviewError"));
+        UUID failed=UUID.randomUUID();
+        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,page_count,execution_mode,purpose,claim_token,lease_expires_at) VALUES (?,?,8101,'RUNNING','{}'::jsonb,?,0,'LOCAL','CRAWL',?,now()+interval '1 minute')",failed,id,digest,token);
+        var failure=mapper.createObjectNode().put("event","failed").put("errorCode","LOGIN_REJECTED").put("jobId",failed.toString()).put("claimToken",token.toString());
+        failure.putObject("login").put("outcome","REJECTED").put("authStatus",422).put("elapsedMs",3100).put("path","/login?next=secret");
+        mvc.perform(post("/api/internal/playwright-crawls/events").header("X-Internal-Token","local-check-test").contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(failure))).andExpect(status().isOk());
+        var login=mapper.readTree(jdbc.queryForObject("SELECT check_result::text FROM playwright_crawl_jobs WHERE job_id=?",String.class,failed)).path("login");
+        assertEquals(422,login.path("authStatus").asInt());
+        assertFalse(login.has("path"),"a path with a query is dropped");
+    }
     @Test void remoteLoginProbeAcceptsDraftWithoutSavingAndRequiresLoginProof() throws Exception {
         var agent=onlineAgent();
         var draft=mapper.treeToValue(request(),PlaywrightSetupService.SetupRequest.class);

@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 import claude_client as cc
 import defect_review
+import crawl_review
 from review import review_blocks, lifecycle_check, load_catalog, ReviewFailure
 from tasks import TaskRuntime, Cancelled, Busy
 
@@ -479,3 +480,14 @@ def defect_batch_results(batch_id: str, body: dict):
         return defect_review.results(request, batch_id)
     except Exception as error:
         raise review_failure(error)
+
+
+@app.post('/crawl-reviews', dependencies=[Depends(internal)])
+def crawl_review_call(body: dict):
+    """02 화면 수집의 이상 항목을 Claude가 판정한다. 실패해도 수집은 계속되므로 오류 코드만 돌려준다."""
+    try:
+        return crawl_review.review(body)
+    except crawl_review.ReviewInputError as error:
+        raise HTTPException(422, str(error))
+    except cc.ClaudeError as error:
+        raise HTTPException(503, error.code)

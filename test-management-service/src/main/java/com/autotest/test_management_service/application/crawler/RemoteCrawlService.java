@@ -1,6 +1,15 @@
 package com.autotest.test_management_service.application.crawler;
 
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.springframework.beans.factory.annotation.Value;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
@@ -32,16 +41,27 @@ public class RemoteCrawlService {
     private final SubmissionRepository submissions;
     private final TransactionTemplate tx;
     private final LocalCrawlDispatcher local;
+    // 수집 중 스스로 판단하지 못한 항목을 Claude(manual-review-service)에 묻는다. 실행기는 짧게 여러 번 결과를 물어본다.
+    private final String reviewEndpoint, reviewToken;
+    private final HttpClient http=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build();
+    private final ExecutorService reviewer=Executors.newFixedThreadPool(2);
+    private final ConcurrentHashMap<UUID,CompletableFuture<ObjectNode>> reviews=new ConcurrentHashMap<>();
+    static final Set<String> REVIEW_KINDS=Set.of("NO_STATE_CHANGE","LOAD_TIMEOUT","NAVIGATION_FAILED");
+    static final Set<String> REVIEW_VERDICTS=Set.of("EXPECTED","RETRY","DEFECT","UNKNOWN");
     private static final Set<String> FAILURES=Set.of("LOGIN_FAILED","LOGIN_CONFIRMATION_REQUIRED","LOGIN_METHOD_UNSUPPORTED",
             "TARGET_UNREACHABLE","CERTIFICATE_ERROR","CRAWL_FAILED","AGENT_DISCONNECTED","CAPTURE_TOO_LARGE",
             "LOGIN_NOT_CONFIRMED","LOCAL_RUNNER_UNAVAILABLE","CONNECTION_SCOPE_BLOCKED","PAGE_LOAD_TIMEOUT","CRAWL_LANGUAGE_RESTART_REQUIRED","SESSION_EXPIRED","SESSION_CAPTURE_CANCELED",
             "LOGIN_REQUEST_BLOCKED","LOGIN_SELECTOR_INVALID","LOGIN_REJECTED","LOGIN_SESSION_LOST");
     public RemoteCrawlService(JdbcTemplate jdbc,ObjectMapper mapper,PlaywrightSetupService setups,
-            PlaywrightCredentialCipher cipher,SubmissionRepository submissions,PlatformTransactionManager manager,LocalCrawlDispatcher local) {
+            PlaywrightCredentialCipher cipher,SubmissionRepository submissions,PlatformTransactionManager manager,LocalCrawlDispatcher local,
+            @Value("${MANUAL_REVIEW_SERVICE_URL:http://localhost:8007}")String reviewEndpoint,
+            @Value("${product-description.internal-token:}")String reviewToken) {
         this.jdbc=jdbc; this.mapper=mapper; this.setups=setups; this.cipher=cipher; this.submissions=submissions;
         this.tx=new TransactionTemplate(manager);
         this.local=local;
+        this.reviewEndpoint=reviewEndpoint; this.reviewToken=reviewToken;
     }
+    @jakarta.annotation.PreDestroy public void closeReviewer(){reviewer.shutdownNow();}
     private ProductDescriptionException error(HttpStatus status,String code,String message) {
         return new ProductDescriptionException(status,code,message);
     }
@@ -345,6 +365,8 @@ public class RemoteCrawlService {
         UUID job; UUID token;
         try { job=UUID.fromString(body.path("jobId").asText()); token=UUID.fromString(body.path("claimToken").asText()); }
         catch(Exception invalid) { throw error(HttpStatus.BAD_REQUEST,"CRAWL_REQUEST_INVALID","작업 식별자를 확인해 주세요."); }
+        String requested=body.path("event").asText();
+        if("review".equals(requested)||"review-result".equals(requested)) return review(agent,job,token,requested,body);
         return tx.execute(status->{
             var rows=jdbc.query("SELECT setup_snapshot::text,page_count,screenshot_bytes,purpose FROM playwright_crawl_jobs WHERE job_id=? AND agent_id IS NOT DISTINCT FROM ?::uuid AND claim_token=? AND status='RUNNING' AND lease_expires_at>now() FOR UPDATE",
                     (rs,n)->new Active(parse(rs.getString(1)),rs.getInt(2),rs.getLong(3),rs.getString(4)),job,agent,token);
@@ -393,6 +415,8 @@ public class RemoteCrawlService {
                     summary.put(field,Math.max(0,Math.min(500,body.path("result").path(field).asInt())));
                 summary.put("coverageStatus", "DONE".equals(reason) && summary.path("incompleteCount").asInt()==0
                         && summary.path("navigationFailureCount").asInt()==0 && summary.path("noChangeCount").asInt()==0 && summary.path("unresolvedCount").asInt()==0 ? "COMPLETE" : "INCOMPLETE");
+                var reviewed=cleanReviews(body.path("result"));
+                if(reviewed!=null) summary.setAll(reviewed);
                 var skipped=body.path("result").path("skipped");
                 if(skipped.isArray() && skipped.size()<=500 && json(skipped).length()<200_000) summary.set("skipped",skipped);
                 var language=body.path("result").path("collectionLanguage");
@@ -410,6 +434,16 @@ public class RemoteCrawlService {
                 // 다른 사이트로 넘어가 막혔으면 그 사이트 이름(호스트)만 남긴다(예: vercel.com 로그인, 회사 SSO)
                 String host=body.path("blockedHost").asText("");
                 ObjectNode detail=host.matches("[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?")?mapper.createObjectNode().put("blockedHost",host.toLowerCase(java.util.Locale.ROOT)):null;
+                // 화면 수집 중 로그인 실패: 로그인 요청 응답 코드·결과·걸린 시간만 남긴다(주소는 경로만)
+                var login=body.path("login");
+                if(login.isObject()&&Set.of("REJECTED","NO_LOGIN_RESPONSE","STILL_LOGIN_PAGE","NOT_CONFIRMED").contains(login.path("outcome").asText())){
+                    if(detail==null)detail=mapper.createObjectNode();
+                    var clean=detail.putObject("login").put("outcome",login.path("outcome").asText())
+                        .put("authStatus",Math.max(0,Math.min(599,login.path("authStatus").asInt())))
+                        .put("elapsedMs",Math.max(0,Math.min(600000,login.path("elapsedMs").asInt())));
+                    String path=login.path("path").asText("");
+                    if(path.matches("/[A-Za-z0-9._~%/@:+-]{0,199}"))clean.put("path",path);
+                }
                 jdbc.update("UPDATE playwright_crawl_jobs SET status='FAILED',error_code=?,check_result=COALESCE(?::jsonb,check_result),password_ciphertext=NULL,updated_at=now() WHERE job_id=?",FAILURES.contains(code)?code:"CRAWL_FAILED",detail==null?null:json(detail),job);
             } else if(!"heartbeat".equals(event)) throw error(HttpStatus.BAD_REQUEST,"CRAWL_EVENT_INVALID","지원하지 않는 수집 이벤트입니다.");
             var incoming=body.path("progress");
@@ -423,6 +457,76 @@ public class RemoteCrawlService {
         });
     }
     private record Active(JsonNode setup,int count,long bytes,String purpose) { }
+    private static String limit(String value,int max){return value.length()>max?value.substring(0,max):value;}
+    /** 수집이 끝날 때 남기는 검토 기록: 항목별 판정과 사용량만, 화면 이미지는 남기지 않는다. */
+    ObjectNode cleanReviews(JsonNode result){
+        ObjectNode out=mapper.createObjectNode();
+        var items=result.path("reviews");
+        if(items.isArray()&&!items.isEmpty()){
+            var list=out.putArray("reviews");
+            for(JsonNode item:items){
+                if(list.size()>=50)break;
+                String verdict=item.path("verdict").asText(), by=item.path("by").asText(), kind=item.path("kind").asText();
+                if(!REVIEW_VERDICTS.contains(verdict)||!Set.of("CLAUDE","RECHECK").contains(by)||!REVIEW_KINDS.contains(kind))continue;
+                var clean=list.addObject().put("by",by).put("verdict",verdict).put("kind",kind).put("reason",limit(item.path("reason").asText(""),400));
+                if(Set.of("RESOLVED","STILL_FAILING").contains(item.path("retryResult").asText()))clean.put("retryResult",item.path("retryResult").asText());
+                var path=clean.putArray("path");
+                for(JsonNode label:item.path("path"))if(label.isTextual()&&path.size()<12)path.add(limit(label.asText(),160));
+            }
+        }
+        var usage=result.path("reviewUsage");
+        if(usage.isObject()){var clean=out.putObject("reviewUsage");for(String field:List.of("input","cacheRead","cacheWrite","output"))clean.put(field,Math.max(0,Math.min(10_000_000,usage.path(field).asInt())));}
+        String failure=result.path("reviewError").asText("");
+        if(failure.matches("[A-Z][A-Z0-9_]{2,59}"))out.put("reviewError",failure);
+        return out.isEmpty()?null:out;
+    }
+    /** review: 이상 항목을 받아 Claude 검토를 뒤에서 시작한다. review-result: 끝났으면 판정을 돌려준다. */
+    private ObjectNode review(UUID agent,UUID job,UUID token,String event,JsonNode body){
+        var rows=jdbc.queryForList("SELECT purpose FROM playwright_crawl_jobs WHERE job_id=? AND agent_id IS NOT DISTINCT FROM ?::uuid AND claim_token=? AND status='RUNNING' AND lease_expires_at>now()",String.class,job,agent,token);
+        if(rows.isEmpty()) throw error(HttpStatus.CONFLICT,"CRAWL_LEASE_LOST","수집이 중단되었거나 실행 권한이 만료되었습니다.");
+        if(!"CRAWL".equals(rows.getFirst())) throw error(HttpStatus.BAD_REQUEST,"CRAWL_EVENT_INVALID","화면 수집에서만 검토를 요청할 수 있습니다.");
+        if("review".equals(event)){
+            var items=body.path("items");
+            if(!items.isArray()||items.isEmpty()||items.size()>20) throw error(HttpStatus.BAD_REQUEST,"CRAWL_EVENT_INVALID","검토 항목이 올바르지 않습니다.");
+            if(!reviewConfigured()) return mapper.createObjectNode().put("reviewing",false).put("error","REVIEW_NOT_CONFIGURED");
+            var payload=mapper.createObjectNode().put("product",limit(body.path("product").asText(""),200));
+            payload.set("items",items);
+            reviews.put(job,CompletableFuture.supplyAsync(()->callReview(payload),reviewer));
+            return mapper.createObjectNode().put("reviewing",true);
+        }
+        var pending=reviews.get(job);
+        if(pending==null) return mapper.createObjectNode().put("done",true).put("error","REVIEW_NOT_FOUND");
+        if(!pending.isDone()) return mapper.createObjectNode().put("done",false);
+        reviews.remove(job);
+        return pending.join();
+    }
+    private boolean reviewConfigured(){
+        try{URI uri=URI.create(reviewEndpoint);return !reviewToken.isBlank()&&"http".equals(uri.getScheme())&&Set.of("manual-review-service","localhost","127.0.0.1").contains(uri.getHost());}
+        catch(Exception invalid){return false;}
+    }
+    private ObjectNode callReview(ObjectNode payload){
+        var out=mapper.createObjectNode().put("done",true);
+        try{
+            var response=http.send(HttpRequest.newBuilder(URI.create(reviewEndpoint+"/crawl-reviews")).header("X-Internal-Token",reviewToken)
+                .header("Content-Type","application/json").timeout(Duration.ofSeconds(170)).POST(HttpRequest.BodyPublishers.ofString(json(payload))).build(),
+                HttpResponse.BodyHandlers.ofString());
+            JsonNode answer=mapper.readTree(response.body());
+            if(response.statusCode()!=200){
+                String code=answer.path("detail").asText("");
+                return out.put("error",code.matches("[A-Z][A-Z0-9_]{2,59}")?code:"REVIEW_HTTP_"+response.statusCode());
+            }
+            var verdicts=out.putArray("verdicts");
+            for(JsonNode item:answer.path("verdicts")){
+                if(!REVIEW_VERDICTS.contains(item.path("verdict").asText())||verdicts.size()>=20)continue;
+                verdicts.addObject().put("id",limit(item.path("id").asText(""),40)).put("verdict",item.path("verdict").asText())
+                    .put("reason",limit(item.path("reason").asText(""),400)).put("waitSeconds",Math.max(0,Math.min(30,item.path("waitSeconds").asInt())))
+                    .put("fromOtherScreen",item.path("fromOtherScreen").asBoolean());
+            }
+            if(answer.path("usage").isObject())out.set("usage",answer.path("usage"));
+            return out;
+        }catch(InterruptedException interrupted){Thread.currentThread().interrupt();return out.put("error","REVIEW_UNAVAILABLE");}
+        catch(Exception failure){return out.put("error","REVIEW_UNAVAILABLE");}
+    }
     private JsonNode resumeIdentity(JsonNode setup){var value=setup.deepCopy();var result=mapper.createObjectNode();result.set("targetUrl",value.path("targetUrl"));result.set("loginMethod",value.path("loginMethod"));var config=(ObjectNode)value.path("automation");config.remove(List.of("maxPages","maxDepth","maxDurationSeconds","pageLoadTimeoutSeconds"));result.set("automation",config);return result;}
     private long elapsed(JsonNode job){try{var result=job.path("crawlResult");var start=Instant.parse(result.path("segmentStartedAt").asText(job.path("createdAt").asText()));var end=Set.of("QUEUED","RUNNING").contains(job.path("status").asText())?Instant.now():Instant.parse(job.path("updatedAt").asText());return result.path("elapsedMs").asLong()+Math.max(0,java.time.Duration.between(start,end).toMillis());}catch(Exception ignored){return 0;}}
     private void storePage(UUID job,Active active,JsonNode body) {
@@ -457,6 +561,14 @@ public class RemoteCrawlService {
         if(active.bytes()+image.length>64L*1024*1024) throw error(HttpStatus.CONFLICT,"CRAWL_STORAGE_LIMIT","작업당 화면 저장 한도 64 MiB를 초과했습니다.");
         JsonNode screen=body.has("screenState")?body.get("screenState"):mapper.createObjectNode();
         JsonNode transition=body.has("transition")?body.get("transition"):mapper.createObjectNode();
+        if(transition instanceof ObjectNode node&&node.has("review")){
+            JsonNode review=node.path("review");
+            if(review.isObject()&&REVIEW_VERDICTS.contains(review.path("verdict").asText())&&"CLAUDE".equals(review.path("by").asText())){
+                var clean=mapper.createObjectNode().put("by","CLAUDE").put("verdict",review.path("verdict").asText()).put("reason",limit(review.path("reason").asText(""),400));
+                if(Set.of("RESOLVED","STILL_FAILING").contains(review.path("retryResult").asText()))clean.put("retryResult",review.path("retryResult").asText());
+                node.set("review",clean);
+            } else node.remove("review");
+        }
         if(!screen.isObject() || !transition.isObject() || json(screen).length()>100_000 || json(transition).length()>30_000
                 || (!screen.isEmpty() && (!screen.path("screenKey").asText().matches("[a-f0-9]{64}")
                     || !Set.of("READY","LOAD_TIMEOUT").contains(screen.path("readiness").asText())))

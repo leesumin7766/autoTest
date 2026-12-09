@@ -1,4 +1,4 @@
-const { normalizedUrl, dangerous } = require('./engine');
+const { normalizedUrl, dangerous, logoutWord } = require('./engine');
 const { visibleFrames, hash } = require('./screen');
 
 async function navigation(page, policy) {
@@ -72,11 +72,13 @@ async function navigation(page, policy) {
       for (const item of items) {
         if (frame === page.mainFrame() && item.kind === 'TAB' && contextPath.length) item.path = [...contextPath,...item.path].slice(0,12);
         if (frame !== page.mainFrame() && contextPath.length) item.path = [...contextPath, ...item.path].slice(0, 12);
-        if (item.path.some(part => dangerous.test(part))) item.canExplore = false;
+        // A logout menu is explorable but marked: the walker clicks it last. Other risky words still block the menu.
+        item.logout = logoutWord.test(item.path.at(-1));
+        if (item.path.some(part => dangerous.test(part.replace(logoutWord, '')))) item.canExplore = false;
         if (item.url) { try { if (!policy.page(item.url)) { item.canExplore = false; item.url = ''; } } catch { item.canExplore = false; item.url = ''; } }
         const key = hash({ path: item.path, kind: item.kind, control: item.selector,
           frame: frame === page.mainFrame() ? 'main' : frameUrl.split('#')[0] });
-        const action = { menuKey: key, selector: item.selector, frameUrl, main: frame === page.mainFrame(), label: item.path.at(-1), kind: item.kind, path: item.path, url: item.url };
+        const action = { menuKey: key, selector: item.selector, frameUrl, main: frame === page.mainFrame(), label: item.path.at(-1), kind: item.kind, path: item.path, url: item.url, logout: item.logout };
         delete item.selector;
         result.push({ ...item, url: item.url ? normalizedUrl(item.url) : '', frameUrl, menuKey: key, _action: action });
         if (result.length >= 500) return result;
@@ -87,7 +89,7 @@ async function navigation(page, policy) {
 }
 
 async function clickNavigation(page, action, policy, end) {
-  if (action.kind === 'GROUP' || dangerous.test(action.label)) throw new Error('NAVIGATION_NOT_AVAILABLE');
+  if (action.kind === 'GROUP' || dangerous.test(action.label.replace(logoutWord, ''))) throw new Error('NAVIGATION_NOT_AVAILABLE');
   const frames = await visibleFrames(page, policy);
   const frame = action.main ? page.mainFrame() : frames.find(frame => normalizedUrl(frame.url()).split('#')[0] === action.frameUrl.split('#')[0]);
   if (!frame) throw new Error('NAVIGATION_NOT_AVAILABLE');

@@ -170,11 +170,28 @@ def _system(system_blocks):
     return blocks
 
 
+def _user_blocks(user_content):
+    """Text, or a list of text/JPEG image blocks (screen review sends screenshots)."""
+    if isinstance(user_content, str) and user_content:
+        return user_content
+    if not isinstance(user_content, list) or not user_content:
+        raise ValueError('user_content must be non-empty text')
+    for block in user_content:
+        kind = block.get('type') if isinstance(block, dict) else None
+        if kind == 'text' and isinstance(block.get('text'), str) and block['text']:
+            continue
+        source = block.get('source') if kind == 'image' else None
+        if isinstance(source, dict) and source.get('type') == 'base64' and source.get('media_type') == 'image/jpeg' \
+                and isinstance(source.get('data'), str) and source['data']:
+            continue
+        raise ValueError('user_content blocks must be text or base64 JPEG images')
+    return user_content
+
+
 def build_message_params(system_blocks, user_content, schema, effort='medium', max_tokens=DEFAULT_MAX_TOKENS):
     """Messages API params shared by sync calls and batch items. No thinking, sampling or fallback keys."""
     _check_schema_root(schema)
-    if not isinstance(user_content, str) or not user_content:
-        raise ValueError('user_content must be non-empty text')
+    user_content = _user_blocks(user_content)
     if not isinstance(max_tokens, int) or max_tokens <= 0:
         raise ValueError('max_tokens must be a positive integer')
     return {

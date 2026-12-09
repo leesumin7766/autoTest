@@ -28,6 +28,17 @@ async function runJob(config, job, dependencies = {}) {
     }, onTrace: async trace => {
       try { await event({ event: 'heartbeat', trace }); }
       catch (error) { if (error.status === 409) throw error; }
+    }, onReview: check ? null : async payload => {
+      // The server asks Claude in the background; poll briefly. Any failure just means "no review" for this run.
+      const started = await event({ event: 'review', ...payload });
+      if (!started?.reviewing) return { error: started?.error || 'REVIEW_UNAVAILABLE' };
+      for (const until = Date.now() + 180000; Date.now() < until;) {
+        if (controller.signal.aborted) throw new Error('CRAWL_LEASE_LOST');
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        const answer = await event({ event: 'review-result' });
+        if (answer?.done) return answer;
+      }
+      return { error: 'REVIEW_TIMEOUT' };
     }, onPage: async page => {
       try { await event({ ...page, event: 'page' }); }
       catch (error) { if (error.status === 409) throw error; await event({ ...page, event: 'page' }); }
@@ -40,7 +51,8 @@ async function runJob(config, job, dependencies = {}) {
     if (error.message !== 'CRAWL_LEASE_LOST')
       await event({ event: 'failed', errorCode: safeErrors.has(error.message) ? error.message : 'CRAWL_FAILED',
         ...(hostPattern.test(error.blockedHost || '') ? { blockedHost: error.blockedHost } : {}),
-        ...(check && error.trace ? { trace: error.trace } : {}) }).catch(() => {});
+        ...(check && error.trace ? { trace: error.trace } : {}),
+        ...(error.login ? { login: error.login } : {}) }).catch(() => {});
   } finally {
     clearInterval(heartbeat); controller.abort();
     delete job.password; delete job.session;

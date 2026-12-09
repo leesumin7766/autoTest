@@ -69,7 +69,9 @@ public final class CapturedMenuTree {
             if(menuKey.isBlank()) continue;
             for(Page page:pages) {
                 if(!menuKey.equals(page.transition().path("menuKey").asText())) continue;
-                String outcome=page.transition().path("outcome").asText();
+                String verdict=page.transition().path("review").path("verdict").asText();
+                // Claude 검토에서 정상 동작·결함 의심으로 판정한 화면은 미완료가 아니라 그 판정으로 보여 준다
+                String outcome="EXPECTED".equals(verdict)?"REVIEW_EXPECTED":"DEFECT".equals(verdict)?"REVIEW_DEFECT":page.transition().path("outcome").asText();
                 boolean ready="READY".equals(page.screen().path("readiness").asText()) && "CONFIRMED".equals(outcome);
                 node.withArray("screens").add(mapper.createObjectNode().put("pageIndex",page.index()).put("screenKey",page.screen().path("screenKey").asText())
                         .put("url",page.url()).put("status",ready?"CAPTURED":outcome));

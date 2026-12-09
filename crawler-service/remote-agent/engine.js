@@ -1,6 +1,8 @@
 const { chromium } = require('playwright');
 
 const dangerous = /(?:logout|signout|logoff|delete|remove|destroy|reset|payment|purchase|checkout|execute|terminate|삭제|탈퇴|결제|초기화|실행)/i;
+// Logout is not destructive: the crawler clicks it once, after every other menu (walker.js). It stays blocked as a URL during the run.
+const logoutWord = /(?:log[\s_-]?out|sign[\s_-]?out|log[\s_-]?off|로그\s?아웃|로그오프)/i;
 function normalizedUrl(value) {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('CRAWL_SCOPE_INVALID');
@@ -154,4 +156,4 @@ async function login(page, job, authPosts, beforeCredentials, onAction = () => {
 }
 
 async function crawl(job, dependencies) { return require('./walker').crawl(job, dependencies); }
-module.exports = { crawl, scope, site, normalizedUrl, glob, login, visible, signedOut, dangerous, loginRequest, selectorProblem };
+module.exports = { crawl, scope, site, normalizedUrl, glob, login, visible, signedOut, dangerous, logoutWord, loginRequest, selectorProblem };
