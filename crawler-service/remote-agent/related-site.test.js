@@ -21,7 +21,7 @@ function product(apiHost) {
       req.on('end', () => { res.writeHead(body.includes('right-secret') ? 200 : 401, { 'Content-Type': 'application/json' }); res.end('{"token":"t"}'); });
       return;
     }
-    if (req.url === '/v1/menu') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('["reports"]'); }
+    if (req.url === '/v1/menu') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('["reports","security"]'); }
     res.writeHead(404); res.end();
   });
   const app = http.createServer((req, res) => {
@@ -32,7 +32,9 @@ function product(apiHost) {
     if (req.url === '/dashboard') return res.end(`<title>Dashboard</title><nav id="menu"></nav><script>
       if(!localStorage.getItem('token'))location.href='/login';
       fetch('${apiBase}/v1/menu').then(r=>r.json()).then(items=>{for(const name of items){const a=document.createElement('a');a.href='/'+name;a.textContent=name;menu.appendChild(a)}})</script>`);
-    if (req.url === '/reports') return res.end('<title>Reports</title><nav><a href="/dashboard">dashboard</a></nav><h1>Reports</h1>');
+    if (req.url === '/reports') return res.end('<title>Reports</title><nav><a href="/dashboard">dashboard</a><a href="/security">security</a></nav><h1>Reports</h1>');
+    // A password-change screen inside the product: a password field, but still signed in (menu shown).
+    if (req.url === '/security') return res.end('<title>Security</title><nav><a href="/dashboard">dashboard</a><a href="/reports">reports</a></nav><h1>비밀번호 변경</h1><input type="password" placeholder="현재 비밀번호"><input type="password" placeholder="새 비밀번호">');
     return res.end('<title>Home</title><a href="/login">로그인</a>');
   });
   return { api, app, logins: () => logins };
@@ -78,6 +80,7 @@ test('login whose API lives on the product\'s own host works; the trace shows st
     const urls = pages.filter(page => page.transition?.scope !== 'PRE_AUTH').map(page => page.url);
     assert.equal(urls[0], `${app}/dashboard`);
     assert.ok(urls.includes(`${app}/reports`), `reports reached: ${urls.join(', ')} · ${result.stopReason}`);
+    assert.ok(urls.includes(`${app}/security`), 'a password-change screen is captured, not treated as a lost login');
   } finally { servers.app.close(); servers.api.close(); }
 });
 

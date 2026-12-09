@@ -19,6 +19,7 @@ const errorMessages: Record<string, string> = {
   SESSION_CAPTURE_CANCELED: '직접 로그인이 취소됐습니다. 브라우저 창이 닫혔거나 10분 안에 "로그인 완료" 버튼을 누르지 않았습니다.',
   LOGIN_REQUEST_BLOCKED: '로그인 버튼이 다른 사이트로 로그인 요청을 보내 막았습니다. 그 사이트가 이 제품의 로그인 서버라면 허용 사이트에 추가해 주세요.',
   LOGIN_REJECTED: '제품 서버가 계정을 거절했습니다. 아이디·비밀번호를 확인해 주세요(앞뒤 공백·따옴표·백틱이 함께 복사되지 않았는지도 확인).',
+  LOGIN_SESSION_LOST: '수집 도중 로그인이 풀려 로그인 화면으로 돌아갔습니다. 지금까지 모은 화면은 보존됩니다. 로그아웃·세션 만료를 일으키는 메뉴를 제외 경로에 넣고 이어서 수집해 주세요.',
   LOGIN_SELECTOR_INVALID: '고급 로그인 설정의 입력칸·버튼 칸에 HTML이 들어 있습니다. 비워 두거나 CSS 선택자(예: input[type="email"])를 넣어 주세요.',
 }
 export const browserCheckMessage = (code: string | null, blockedHost?: string | null) => (errorMessages[code || ''] || '테스트를 완료하지 못했습니다.')

@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { scope, normalizedUrl, dangerous, login, visible, loginRequest } = require('./engine');
+const { scope, normalizedUrl, dangerous, login, signedOut, loginRequest } = require('./engine');
 const { navigation, clickNavigation, expandNavigation } = require('./navigation');
 const { waitForScreen, screenState, observe } = require('./screen');
 const { languagePolicy, preferKorean, inspectLanguage } = require('./language');
@@ -104,7 +104,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
     if (job.loginMethod === 'SSO') {
       // A stored session that no longer works sends the browser to a login page or another site.
       await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
-      if (blockedHost || !policy.origins.has(new URL(page.url()).origin) || await visible(page.locator(options.passwordSelector || 'input[type="password"]'))) throw sessionExpired();
+      if (blockedHost || !policy.origins.has(new URL(page.url()).origin) || await signedOut(page, options)) throw sessionExpired();
     }
     await onProgress({stage:'LANGUAGE',current:'한국어 우선 설정 확인',remaining:0});
     await waitForScreen(page,policy,Math.min(deadline,Date.now()+seconds*1000));
@@ -178,8 +178,8 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
         continue;
       }
       const current = normalizedUrl(rawUrl);
-      if (['FORM_AUTO', 'SSO'].includes(job.loginMethod) && await visible(page.locator(options.passwordSelector || 'input[type="password"]')))
-        throw job.loginMethod === 'SSO' ? sessionExpired() : new Error('LOGIN_FAILED');
+      if (['FORM_AUTO', 'SSO'].includes(job.loginMethod) && await signedOut(page, options))
+        throw job.loginMethod === 'SSO' ? sessionExpired() : new Error('LOGIN_SESSION_LOST');
       let capturedLanguage;
       try {
         capturedLanguage=await page.evaluate(inspectLanguage);

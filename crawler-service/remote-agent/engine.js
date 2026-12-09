@@ -74,6 +74,20 @@ function loginRequest(request, authPosts, origins, related = () => false) {
   try { const page = new URL(request.frame().url()); return origins.has(page.origin) && authPosts.has(page.pathname); } catch { return false; }
 }
 
+/**
+ * Signed out = a login form, not merely a password field: password-change screens inside the product have one too.
+ * The login page itself (same path as the login URL) or a password field on a page without the signed-in menu.
+ */
+async function signedOut(page, options) {
+  if (!await visible(page.locator(options.passwordSelector || 'input[type="password"]'))) return false;
+  try { if (options.loginUrl && new URL(page.url()).pathname === new URL(options.loginUrl).pathname) return true; } catch { /* Invalid URL: decide by the page. */ }
+  return page.evaluate(() => {
+    const shown = node => { const box = node.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+    const links = [...document.querySelectorAll('nav a[href], [role="navigation"] a[href], aside a[href]')].filter(shown).length;
+    const logout = [...document.querySelectorAll('a,button')].some(node => shown(node) && /logout|sign.?out|로그아웃/i.test((node.getAttribute('href') || '') + ' ' + node.textContent));
+    return links < 2 && !logout;
+  }).catch(() => true);
+}
 /** A pasted HTML snippet (<input ...>) is not a CSS selector: name the field instead of failing deep inside Playwright. */
 function selectorProblem(options) {
   return ['usernameSelector', 'passwordSelector', 'submitSelector', 'successSelector']
@@ -140,4 +154,4 @@ async function login(page, job, authPosts, beforeCredentials, onAction = () => {
 }
 
 async function crawl(job, dependencies) { return require('./walker').crawl(job, dependencies); }
-module.exports = { crawl, scope, site, normalizedUrl, glob, login, visible, dangerous, loginRequest, selectorProblem };
+module.exports = { crawl, scope, site, normalizedUrl, glob, login, visible, signedOut, dangerous, loginRequest, selectorProblem };
