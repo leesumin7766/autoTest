@@ -65,6 +65,7 @@
 ### 04 TC 생성
 
 - **생성 방식**: 승인 메뉴트리로 LLM 없이 템플릿(`menu-tc-v3`) 기반 TC를 만든다.
+- **동작 단위 분리**: TC 한 행은 동작 하나만 확인한다. "프로필 정보 조회 및 수정"처럼 동작이 묶인 기능은 동작마다 TC 묶음을 만들고(메뉴트리는 그대로, TC에 원 기능 `splitFrom`을 남김), "약관 및 정책 문서 조회"처럼 대상만 묶인 기능은 나누지 않는다. 뒤 동작의 TC는 첫 동작의 첫 TC를 선행 TC(`prerequisite`)로 가지며, 05에서 선행 TC가 F이면 실행하지 않고 "시험 불가 · 선행 TC 실패"로 남긴다(결함 하나가 F 두 개로 부풀지 않게).
 - **템플릿 건수**: 로그인 기능당 27건, 주요·부가기능 9건, CRUD 16건. 제품 공통 39건, 제품설명서 7건, 사용자취급설명서 22건이 추가된다.
 - **수행 방식**: TC마다 자동·수동·제외를 지정한다.
 - 자세히: [MENU_TC_GENERATOR.md](MENU_TC_GENERATOR.md), [TC_TEMPLATE_DEV6.md](TC_TEMPLATE_DEV6.md), [TC_EXECUTION_MODES.md](TC_EXECUTION_MODES.md), [TC_GENERATION_GUIDELINES.md](TC_GENERATION_GUIDELINES.md)

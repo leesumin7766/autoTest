@@ -48,13 +48,14 @@ public class MenuTcGenerator {
         if (product == null || product.isBlank() || product.length() > 160) throw invalid("TC_PRODUCT_REQUIRED", "제품명이 필요합니다.");
         if (!features.isArray() || features.isEmpty() || features.size() > 2000) throw invalid("TC_FEATURES_INVALID", "기능은 1~2,000개여야 합니다.");
         var output = mapper.createObjectNode().put("schemaVersion", VERSION).put("templateVersion", VERSION)
-            .put("templateDigest", hash(bank.toString()+TcProcedureWriter.VERSION+TcExecutionSpecification.VERSION+READ_VIEW_RULE+"one-per-menu-v1"+READ_SEARCH_RULE)).put("procedureVersion",TcProcedureWriter.VERSION)
+            .put("templateDigest", hash(bank.toString()+TcProcedureWriter.VERSION+TcExecutionSpecification.VERSION+READ_VIEW_RULE+"one-per-menu-v1"+READ_SEARCH_RULE+ActionSplit.VERSION)).put("procedureVersion",TcProcedureWriter.VERSION)
             .put("executionSpecificationVersion",TcExecutionSpecification.VERSION).put("generationMode", "TEMPLATE").put("productName", product)
             .put("status", "DRAFT").put("reviewRequired", true);
         output.set("source", source.deepCopy());
         var cases = output.putArray("testCases"); var normalized = output.putArray("features");
         Set<String> ids = new HashSet<>(); Set<String> checkedReadMenus=new HashSet<>(), checkedSearchMenus=new HashSet<>(); int index = 0;
-        var ordered=new ArrayList<JsonNode>();features.forEach(ordered::add);
+        // One TC row checks one action: "조회 및 수정" becomes a 조회 feature and a 수정 feature that depends on it.
+        var ordered=new ArrayList<JsonNode>(ActionSplit.expand(mapper,features));Map<String,ObjectNode> firstCase=new HashMap<>();
         ordered.sort(Comparator.comparingInt(feature -> "로그인".equals(classify(feature)) ? 0 : 1));
         for (JsonNode feature : ordered) {
             String id = feature.path("featureId").asText();
@@ -66,7 +67,9 @@ public class MenuTcGenerator {
             ObjectNode normalizedFeature = feature.deepCopy(); normalizedFeature.put("featureType", type);
             normalizedFeature.put("classificationSource", feature.path("featureType").asText().isBlank() ? "SUGGESTED" : "EXPLICIT");
             normalized.add(normalizedFeature);
+            int start=cases.size();
             expand(cases, normalizedFeature, type.equals("로그인") ? "LOGIN" : type.equals("CRUD") ? "CRUD" : "FEATURE", ++index, type, source);
+            firstCase.put(id,(ObjectNode)cases.get(start));
             if (type.equals("CRUD") && TcTemplateBinding.operation(feature.path("functionName").asText()).equals("READ")
                     && feature.path("matchedMenuKeys").isArray() && !feature.path("matchedMenuKeys").isEmpty()
                     && checkedReadMenus.add(feature.path("matchedMenuKeys").get(0).asText()))
@@ -76,6 +79,7 @@ public class MenuTcGenerator {
                     && feature.path("matchedMenuKeys").isArray() && !feature.path("matchedMenuKeys").isEmpty()
                     && checkedSearchMenus.add(feature.path("matchedMenuKeys").get(0).asText()))
                 addReadSearchCase(cases, normalizedFeature, index, source);
+            linkSplit(cases, start, normalizedFeature, firstCase);
         }
         for (String group : List.of("COMMON", "PRODUCT_DOCUMENT", "USER_MANUAL")) {
             String title = switch (group) { case "COMMON" -> "공통"; case "PRODUCT_DOCUMENT" -> "제품설명서"; default -> "사용자취급설명서"; };
@@ -83,7 +87,7 @@ public class MenuTcGenerator {
             scope.putArray("featurePath").add(title); scope.putArray("evidence");
             expand(cases, scope, group, ++index, "공통", source);
         }
-        output.put("featureCount", features.size()).put("caseCount", cases.size());
+        output.put("featureCount", features.size()).put("actionFeatureCount", normalized.size()).put("caseCount", cases.size());
         var summary = output.putObject("summary");
         for (String type : List.of("로그인", "주요기능", "부가기능", "CRUD")) {
             int count = 0; for (JsonNode f : normalized) if (type.equals(f.path("featureType").asText())) count++;
@@ -92,6 +96,22 @@ public class MenuTcGenerator {
         summary.put("commonCaseCount", 68);
         output.put("inputDigest", hash(VERSION + mapper.createObjectNode().put("product", product).set("features", normalized).toString() + source + output.path("templateDigest")));
         return output;
+    }
+    /** TCs of one action of a joined menu-tree function: traceable to that row and, after the first action, to its prerequisite TC. */
+    private void linkSplit(ArrayNode cases, int start, JsonNode feature, Map<String,ObjectNode> firstCase) {
+        var split = feature.path("splitFrom");
+        if (split.isMissingNode()) return;
+        var before = firstCase.get(feature.path("dependsOnFeatureId").asText(""));
+        for (int k = start; k < cases.size(); k++) {
+            var tc = (ObjectNode) cases.get(k);
+            tc.set("splitFrom", split.deepCopy());
+            tc.withArray("reviewNotes").add("메뉴트리 기능 '" + split.path("functionName").asText() + "' 중 '" + feature.path("functionName").asText() + "' 동작만 확인합니다.");
+            if (before == null) continue;
+            tc.putObject("prerequisite").put("featureId", feature.path("dependsOnFeatureId").asText())
+                .put("caseId", before.path("id").asText()).put("tcId", before.path("tcId").asText())
+                .put("reason", "선행 동작(" + before.path("featurePath").get(before.path("featurePath").size() - 1).asText() + ")이 되어야 이 TC를 시험할 수 있습니다.");
+            ((ObjectNode) tc.path("executionPlan")).withArray("requiredContext").add("선행 TC " + before.path("tcId").asText() + " 통과");
+        }
     }
     /** Supplemental screen-availability check; original 16 CRUD checks remain intact. */
     private void addReadViewCase(ArrayNode cases, JsonNode feature, int groupIndex, JsonNode source) {

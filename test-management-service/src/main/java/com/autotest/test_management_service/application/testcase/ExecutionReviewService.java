@@ -52,7 +52,7 @@ public class ExecutionReviewService {
         var value=closed(submission,member,run);var snapshot=value.path("snapshot");var ids=new ArrayList<String>();var uncertain=new ArrayList<String>();
         for(var item:snapshot.path("items")){
             String id=item.path("caseId").asText();
-            if(item.path("tc").path("featureId").asText().startsWith("scope:")||!Set.of("PENDING","ERROR","NEEDS_CONTEXT").contains(item.path("executionStatus").asText()))continue;
+            if(item.path("tc").path("featureId").asText().startsWith("scope:")||!Set.of("PENDING","ERROR","NEEDS_CONTEXT","BLOCKED").contains(item.path("executionStatus").asText()))continue;
             if(snapshot.path("allowMutation").asBoolean()&&(id.equals(snapshot.path("currentCaseId").asText())||!"PENDING".equals(item.path("executionStatus").asText()))){uncertain.add(id);continue;}
             ids.add(id);
         }
@@ -71,7 +71,7 @@ public class ExecutionReviewService {
         for(var item:snapshot.path("items")){
             text.append("## ").append(clean(item.path("tc").path("tcId").asText())).append(" — ").append(clean(item.path("tc").path("scenario").asText())).append("\n\n");
             text.append("판정: ").append(item.path("result").isNull()?"미판정":item.path("result").asText()).append(" / 결함 검토: ").append(item.path("defectDisposition").asText("미확정")).append("\n\n");
-            String way=switch(item.path("executionStatus").asText()){case "MANUAL"->"수동(시험원 입력)";case "EXCLUDED"->"제외";default->"자동";};
+            String way=switch(item.path("executionStatus").asText()){case "MANUAL"->"수동(시험원 입력)";case "EXCLUDED"->"제외";case "BLOCKED"->"시험 불가(선행 TC 실패)";default->"자동";};
             text.append("수행 방식: ").append(way).append("\n\n");
             for(String key:List.of("inputs","expectedResult"))text.append(key).append(": ").append(clean(item.path("tc").path(key).asText())).append("\n\n");
             text.append("실제 결과: ").append(clean(item.path("actualResult").asText())).append("\n\n사유: ").append(clean(item.path("reason").asText())).append("\n\n증거 참조: ").append(clean(item.path("evidenceIds").toString())).append("\n\n");

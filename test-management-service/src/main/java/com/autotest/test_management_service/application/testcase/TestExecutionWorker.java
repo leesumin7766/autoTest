@@ -39,6 +39,21 @@ public class TestExecutionWorker {
         if(token.isBlank()||!busy.compareAndSet(false,true))return;
         executor.submit(()->{try{processNext();}finally{busy.set(false);}});
     }
+    /** A later action of a split menu function ("수정" after "조회") is not run when its prerequisite TC failed: one defect, one F. */
+    static boolean blockedByPrerequisite(ObjectNode snapshot,String caseId){
+        ObjectNode target=null;for(var item:snapshot.path("items"))if(caseId.equals(item.path("caseId").asText()))target=(ObjectNode)item;
+        if(target==null)return false;
+        var prerequisite=target.path("tc").path("prerequisite");String before=prerequisite.path("caseId").asText("");
+        if(before.isEmpty())return false;
+        for(var item:snapshot.path("items"))if(before.equals(item.path("caseId").asText())&&"F".equals(item.path("result").asText())){
+            target.put("executionStatus","BLOCKED").put("judgmentStatus","NOT_EXECUTED").putNull("result").put("reasonCode","EXECUTION_PREREQUISITE_FAILED")
+                .put("reason","선행 TC "+prerequisite.path("tcId").asText()+"이(가) F로 판정되어 시험 불가입니다. 선행 결함이 해결된 뒤 다시 실행하세요.")
+                .put("actualResult","선행 TC 실패로 수행하지 않았습니다.");
+            target.putArray("evidenceIds");
+            return true;
+        }
+        return false;
+    }
     public boolean active(UUID run,UUID attempt){return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM test_execution_runs WHERE run_id=? AND attempt=? AND status='RUNNING')",Boolean.class,run,attempt));}
     private void save(UUID run,UUID attempt,ObjectNode snapshot,String status){
         if(!"RUNNING".equals(status))snapshot.put("finishedAt",java.time.Instant.now().toString());
@@ -96,6 +111,7 @@ public class TestExecutionWorker {
                 }
                 for(var selectedCase:cases){
                 if(!active(run,attempt))return;
+                if(blockedByPrerequisite(snapshot,selectedCase.path("id").asText())){save(run,attempt,snapshot,"RUNNING");continue;}
                 payload.put("initialEntry",firstEntry);
                 payload.set("cases",mapper.createArrayNode().add(selectedCase));
                 var hints=mapper.createArrayNode();
