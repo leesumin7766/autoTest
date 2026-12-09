@@ -54,6 +54,7 @@ TIERS = {model.tier: model for model in (Haiku(), Sonnet(), Opus())}
 USES = {
     'manual-review': 'opus',   # 06 매뉴얼·제품설명서 검토
     'crawl-review': 'haiku',   # 02 화면 수집 중 수집기가 판단 못 한 항목 검토
+    'tc-plan': 'opus',         # 05 시험 계획: TC마다 실행·해당 없음·자료 필요·수동과 구체 절차
 }
 
 

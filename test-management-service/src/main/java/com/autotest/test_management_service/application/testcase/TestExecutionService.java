@@ -19,8 +19,9 @@ public class TestExecutionService {
     private final SubmissionRepository submissions;
     private final MenuTcService cases;
     private final com.autotest.test_management_service.application.crawler.PlaywrightSetupService setups;
-    public TestExecutionService(JdbcTemplate jdbc,ObjectMapper mapper,SubmissionRepository submissions,MenuTcService cases,com.autotest.test_management_service.application.crawler.PlaywrightSetupService setups) {
-        this.jdbc=jdbc;this.mapper=mapper;this.submissions=submissions;this.cases=cases;this.setups=setups;
+    private final TcPlanService plans;
+    public TestExecutionService(JdbcTemplate jdbc,ObjectMapper mapper,SubmissionRepository submissions,MenuTcService cases,com.autotest.test_management_service.application.crawler.PlaywrightSetupService setups,TcPlanService plans) {
+        this.jdbc=jdbc;this.mapper=mapper;this.submissions=submissions;this.cases=cases;this.setups=setups;this.plans=plans;
     }
     private ProductDescriptionException error(HttpStatus status,String code,String message) {return new ProductDescriptionException(status,code,message);}
     private String prerequisite(JsonNode tc){
@@ -63,6 +64,7 @@ public class TestExecutionService {
         var snapshot=mapper.createObjectNode().put("schemaVersion","execution-v1").put("productName",output.path("productName").asText()).put("targetUrl",targetUrl.trim()).put("notes",notes==null?"":notes.trim())
             .put("menuJobId",source.path("menuJobId").asText()).put("menuRevision",source.path("menuRevision").asInt()).put("templateVersion",output.path("templateVersion").asText());
         var groups=snapshot.putArray("groups");var items=snapshot.putArray("items"); Map<String,ObjectNode> grouped=new LinkedHashMap<>();
+        var planned=plans.decisions(set);snapshot.put("testPlanApplied",!planned.isEmpty());
         for(var tc:output.path("testCases")) {
             if(!wanted.contains(tc.path("id").asText()))continue;
             String feature=tc.path("featureId").asText();
@@ -88,6 +90,8 @@ public class TestExecutionService {
                     .put("reasonCode",specificationReason.isEmpty()?"EXECUTION_PREREQUISITE_REQUIRED":"EXECUTION_SPEC_NEEDS_CONTEXT");
                 if(!specificationReason.isEmpty())item.set("missingBindings",tc.path("executionPlan").path("specification").path("missingBindings").deepCopy());
             }
+            // 05 시험 계획(Claude): 시험원이 수행 방식을 정하지 않은 TC에만 반영한다. 실행 TC에는 구체 절차를 붙인다.
+            TcPlanService.apply(item,planned.get(tc.path("id").asText()));
         }
         snapshot.put("caseCount",items.size()).put("groupCount",groups.size());
         if(productVersion!=null&&productVersion.length()>120)throw error(HttpStatus.BAD_REQUEST,"EXECUTION_VERSION_INVALID","제품·패치 버전은 120자 이내입니다.");

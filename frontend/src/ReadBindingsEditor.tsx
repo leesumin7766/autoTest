@@ -5,7 +5,7 @@ type Oracle = { kind: string; quote: string; index?: number }
 type Check = { id: string; requirementQuote: string; expected?: string; oracle?: Oracle | null }
 type Spec = { sourceTcDigest: string; bindingRevision?: number; status: string; bindings: { target?: { menuKey: string; href: string; heading: string } | null; readContext?: { confirmed?: boolean; oracle: Oracle } | null }; checks: Check[]; missingBindings: { message: string }[] }
 type Data = { stale: boolean; targets: { menuKey: string; href: string; label: string }[]; tc: { tcId: string; inputs: string; expectedResult: string; evidence: { quote?: string; sourceId?: string }[]; executionPlan: { specification: Spec } } }
-export type ReadBindingCase = { id: string; tcId: string; featurePath: string[]; executionPlan?: { specificationVersion?: string } }
+export type ReadBindingCase = { id: string; tcId: string; featurePath: string[]; executionPlan?: { specificationVersion?: string; testPlan?: { steps: string[]; check: string } } }
 
 function OracleField({ label, options, value, onChange }: { label: string; options: Oracle[]; value?: Oracle | null; onChange: (value: Oracle | null) => void }) {
   const selected = value ? options.findIndex(option => option.kind === value.kind && option.index === value.index) : -1

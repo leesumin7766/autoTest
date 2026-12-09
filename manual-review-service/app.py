@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 import claude_client as cc
 import defect_review
 import crawl_review
+import tc_plan
 from review import review_blocks, lifecycle_check, load_catalog, ReviewFailure
 from tasks import TaskRuntime, Cancelled, Busy
 
@@ -488,6 +489,17 @@ def crawl_review_call(body: dict):
     try:
         return crawl_review.review(body)
     except crawl_review.ReviewInputError as error:
+        raise HTTPException(422, str(error))
+    except cc.ClaudeError as error:
+        raise HTTPException(503, error.code)
+
+
+@app.post('/tc-plans', dependencies=[Depends(internal)])
+def tc_plan_call(body: dict):
+    """05 시험 계획: 기능 하나의 TC마다 실행·해당 없음·자료 필요·수동을 정한다."""
+    try:
+        return tc_plan.plan(body)
+    except tc_plan.PlanInputError as error:
         raise HTTPException(422, str(error))
     except cc.ClaudeError as error:
         raise HTTPException(503, error.code)

@@ -74,6 +74,7 @@
 
 - **흐름**: TC 선택 → 실행 snapshot 고정 → 기능별로 Qwen이 조작을 계획 → Playwright가 실제로 수행 → Jev가 P/F/N/A 판정.
 - **판정 보류**: 확신이 낮으면 미판정으로 남긴다.
+- **시험 계획(Claude Opus, TC 세트당 1번)**: TC는 템플릿에서 나와 제품과 딱 맞지 않으므로, 실행 전에 기능마다 TC 목록과 02 수집 화면을 Claude(`claude_models.py`의 `tc-plan` → opus)에 보내 TC별로 자동 실행·해당 없음 제안·시험 자료 필요·수동 시험을 정한다. 자동 실행 TC에는 실제 화면 이름으로 쓴 절차·확인 조건을 붙여 실행기에 넘기고(지시일 뿐 증거가 아님), 해당 없음은 N/A "제안"으로 남겨 사람이 확정한다. P/F는 정하지 않는다. TC 생성 화면에서 수행 방식을 직접 정한 TC는 계획보다 우선한다.
 - **수동 TC**: 실행기로 보내지 않고 결과 입력 대기로 둔다.
 - **02와의 차이**: 같은 Playwright를 쓰지만 02는 화면을 둘러보며 모으고, 05는 TC를 보고 정해진 조작을 수행한 뒤 판정한다.
 - 자세히: [TEST_EXECUTION_DEV5.md](TEST_EXECUTION_DEV5.md), [TEST_EXECUTION_WORKFLOW.md](TEST_EXECUTION_WORKFLOW.md), [EXECUTION_MODEL_27B.md](EXECUTION_MODEL_27B.md), [READ_EXECUTION_SPECIFICATION.md](READ_EXECUTION_SPECIFICATION.md)
@@ -108,6 +109,7 @@
 | Jev (TypeSafe API, 외부) | 01, 05 | 문서 검증, 시험 결과 판정 |
 | Qwen (로컬 Ollama) | 03, 05 | 메뉴트리 자동 생성, 시험 조작 계획 |
 | Claude Opus 5.5 (Anthropic API) | 06 | 매뉴얼·제품설명서 결함 후보 |
+| Claude Opus 5.5 (Anthropic API) | 05 | 시험 계획: TC별 실행·해당 없음·자료 필요·수동과 구체 절차(기능당 1번 호출) |
 | Claude Haiku 5.5 (Anthropic API) | 02 | 화면 수집 중 스스로 판단 못 한 항목 판정(수집 1회당 최대 1번 호출) |
 
 Claude 등급(Haiku·Sonnet·Opus)과 용도별 배정은 `manual-review-service/claude_models.py` 한 곳에 있다. 등급마다 다른 점(모델 ID, 서버 측 대체 모델 지원)은 등급 클래스가 덮어쓰고, 운영에서는 `CLAUDE_USE_<용도>=haiku|sonnet|opus`, `CLAUDE_MODEL_<등급>=<모델 ID>`로 코드 수정 없이 바꾼다.

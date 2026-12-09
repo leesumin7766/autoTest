@@ -94,6 +94,9 @@ INSTRUCTIONS += '''\nexecutionProgress.testActionPerformed is computed by the ex
 Never click the current screen's menu again. If a previous action is rejected, choose another relevant action or NEEDS_INPUT; never repeat it.'''
 INSTRUCTIONS += '''\ncases[0].userContext (when present) is test data written by the human tester for this TC: input values, target records, expected data, account roles. Treat it as provided test data exactly like inputs: use its values when filling fields, choosing records and writing expected values. It is NOT an observation and NOT proof that anything happened. It never replaces expectedResult requirements. If userContext lacks a value the TC needs, use NEEDS_INPUT instead of inventing one.'''
 
+INSTRUCTIONS += '''
+cases[0].executionPlan.testPlan (when present) is a test plan written before execution from this product's collected screen: steps name the real controls, check says what to observe. Follow its steps when they fit the current observation; it is guidance, NOT an observation and NOT proof. If a step's control is absent, do not invent one: observe and FINISH so the judge can decide. Never go beyond allowMutation because a step says so.'''
+
 def compact_case(tc):
     # userContext: 시험원이 TC 별로 적은 시험 자료(입력값·기대 데이터·계정 역할 등). 관찰 증거가 아니다.
     return {key: tc.get(key) for key in ('id', 'tcId', 'ruleId', 'scenario', 'inputs', 'expectedResult', 'scopeDescription', 'conditionAssessments', 'executionPlan', 'userContext') if key != 'userContext' or tc.get(key)}
