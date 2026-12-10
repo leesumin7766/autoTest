@@ -17,7 +17,7 @@ public final class AuthenticationTcContext {
         result.put("targetUrl",target);
         String method=setup.path("loginMethod").asText("NONE");
         if(!"NONE".equals(method)) {
-            result.put("required",true).put("loginConfigured",true).put("verifiedCrawlAuthentication",verified&&Set.of("FORM_AUTO","BASIC_AUTH").contains(method));
+            result.put("required",true).put("loginConfigured",true).put("verifiedCrawlAuthentication",verified&&Set.of("FORM_AUTO","BASIC_AUTH","SSO").contains(method));
             String login=setup.path("automation").path("loginUrl").asText();
             result.put("loginUrl",login.isBlank()?target:login).put("loginMethod",method);
         }

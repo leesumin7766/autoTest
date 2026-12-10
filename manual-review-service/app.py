@@ -12,14 +12,20 @@ import hashlib
 from uuid import UUID, uuid4
 from datetime import date
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
-from review import review_blocks, load_catalog, ReviewFailure
+from pydantic import BaseModel, Field, ValidationError, model_validator
+import claude_client as cc
+import defect_review
+import crawl_review
+import tc_plan
+import llm_models
+from review import review_blocks, lifecycle_check, load_catalog, ReviewFailure
 from tasks import TaskRuntime, Cancelled, Busy
 
 app = FastAPI()
@@ -75,6 +81,19 @@ def pdf_information(pdf):
         raise HTTPException(422, 'PDF_LIMIT_OR_PASSWORD')
 
 
+OCR_MODEL = 'PaddleOCR-VL-1.6'
+MAX_EXTRACTED_TEXT = 2_000_000  # Same total as ocr_worker.py's EXTRACTED_TEXT_TOO_LARGE limit.
+
+
+def extractor_version():
+    # Only inputs that change extracted blocks. The Qwen model and review.py are deliberately excluded.
+    digest = hashlib.sha256()
+    digest.update(Path(__file__).with_name('ocr_worker.py').read_bytes())
+    digest.update(os.getenv('OCR_FORCE_ALL_PAGES', '').encode())
+    digest.update(OCR_MODEL.encode())
+    return digest.hexdigest()
+
+
 def processor_version():
     digest = hashlib.sha256()
     for name in ('app.py', 'review.py', 'ocr_worker.py', 'page_worker.py', 'lifecycle.json'):
@@ -101,7 +120,7 @@ def prepare_task(job: UUID, attempt: int, body: Analysis):
             raise ValueError()
         total = pdf_information(pdf)
         runtime.open(key, pdf, total)
-        return {'totalPages': total, 'processorVersion': processor_version()}
+        return {'totalPages': total, 'processorVersion': processor_version(), 'extractorVersion': extractor_version()}
     except Cancelled:
         raise HTTPException(409, 'TASK_CANCELLED')
     except ValueError:
@@ -110,6 +129,7 @@ def prepare_task(job: UUID, attempt: int, body: Analysis):
 
 class PageRequest(BaseModel):
     asOf: date
+    typo: bool = True
 
 
 @app.get('/tasks/{job}/{attempt}/progress', dependencies=[Depends(internal)])
@@ -123,16 +143,50 @@ def cancel_task(job: UUID, attempt: int):
     return {'stopped': runtime.release(task_key(job, attempt))}
 
 
-@app.post('/tasks/{job}/{attempt}/pages/{page}', dependencies=[Depends(internal)])
-def task_page(job: UUID, attempt: int, page: int, body: PageRequest):
+class ExtractedBlock(BaseModel):
+    page: int = Field(ge=1, le=300)
+    blockId: str = Field(min_length=1, max_length=64)
+    text: str
+    bbox: list | None = None
+    source: str = Field(min_length=1, max_length=40)
+
+
+class Extraction(BaseModel):
+    blocks: list[ExtractedBlock]
+    pageCount: int = Field(ge=1, le=300)
+    emptyPages: list[int] = Field(default_factory=list, max_length=300)
+    nativePages: list[int] = Field(default_factory=list, max_length=300)
+    ocrPages: list[int] = Field(default_factory=list, max_length=300)
+    imagePages: list[int] = Field(default_factory=list, max_length=300)
+
+
+class ReviewRequest(BaseModel):
+    asOf: date
+    extraction: Extraction
+    typo: bool = True
+
+
+def run_page(job: UUID, attempt: int, page: int, as_of: date, extraction: Extraction | None = None, typo: bool = True):
     key = task_key(job, attempt)
+    supplied = None
     try:
         session = runtime.session(key)
         if not 1 <= page <= session.total_pages:
             raise HTTPException(422, 'PAGE_OUT_OF_RANGE')
+        if extraction is not None and (extraction.pageCount != session.total_pages
+                                       or any(block.page != page for block in extraction.blocks)
+                                       or sum(len(block.text) for block in extraction.blocks) > MAX_EXTRACTED_TEXT):
+            raise HTTPException(422, 'INVALID_REVIEW_INPUT')
         target = Path(session.folder.name, f'{page}-{uuid4()}.json')
         command = [sys.executable, str(Path(__file__).with_name('page_worker.py')), str(session.source), str(target),
-                   str(page), body.asOf.isoformat(), str(Path(session.folder.name, 'progress.json'))]
+                   str(page), as_of.isoformat(), str(Path(session.folder.name, 'progress.json'))]
+        if extraction is not None:
+            # Supplied extraction replaces OCR: the worker reads this file and skips ocr_worker.py.
+            supplied = Path(session.folder.name, f'{page}-{uuid4()}.extraction.json')
+            supplied.write_text(json.dumps(extraction.model_dump(), ensure_ascii=False), encoding='utf-8')
+        command.append(str(supplied) if supplied is not None else '-')
+        if not typo:
+            command.append('--no-typo')
         code = runtime.run(key, command)
         if code != 0:
             raise HTTPException(503, 'PAGE_ANALYSIS_FAILED')
@@ -149,6 +203,19 @@ def task_page(job: UUID, attempt: int, page: int, body: PageRequest):
         raise HTTPException(404, 'TASK_NOT_PREPARED')
     except (OSError, ValueError, subprocess.SubprocessError):
         raise HTTPException(503, 'PAGE_ANALYSIS_FAILED')
+    finally:
+        if supplied is not None:
+            supplied.unlink(missing_ok=True)
+
+
+@app.post('/tasks/{job}/{attempt}/pages/{page}', dependencies=[Depends(internal)])
+def task_page(job: UUID, attempt: int, page: int, body: PageRequest):
+    return run_page(job, attempt, page, body.asOf, typo=body.typo)
+
+
+@app.post('/tasks/{job}/{attempt}/pages/{page}/review', dependencies=[Depends(internal)])
+def task_page_review(job: UUID, attempt: int, page: int, body: ReviewRequest):
+    return run_page(job, attempt, page, body.asOf, body.extraction, typo=body.typo)
 
 
 def qwen(text):
@@ -216,3 +283,233 @@ def analyze(body: Analysis):
             return result
     finally:
         slot.release()
+
+
+# Claude failures become HTTP statuses; the body carries only the error code (never the SDK message).
+CLAUDE_STATUS = {'INPUT_TOO_LARGE': 413, 'CLAUDE_REFUSED': 422, 'CLAUDE_TRUNCATED': 422, 'CLAUDE_RATE_LIMIT': 429,
+                  'CLAUDE_BAD_OUTPUT': 502, 'CLAUDE_BAD_REQUEST': 502}
+
+
+def review_failure(error):
+    code = error.code if isinstance(error, cc.ClaudeError) else 'DEFECT_REVIEW_FAILED'
+    return HTTPException(CLAUDE_STATUS.get(code, 503), code)
+
+
+class EolBlock(BaseModel):
+    # Lifecycle checks run on review targets only (defect-criteria.md section 0).
+    role: Literal['MANUAL', 'PRODUCT_DESCRIPTION']
+    blockId: str = Field(min_length=1, max_length=64)
+    text: str = Field(max_length=10_000)
+
+
+class EolCheckRequest(BaseModel):
+    asOf: date
+    blocks: list[EolBlock] = Field(max_length=5000)
+
+
+@app.post('/eol/check', dependencies=[Depends(internal)])
+def check_eol(body: EolCheckRequest):
+    blocks = [block.model_dump() for block in body.blocks]
+    return {'candidates': lifecycle_check(blocks, body.asOf)}
+
+
+ReferenceRole = Literal['AGREEMENT', 'FUNCTION_LIST', 'MANUAL', 'CONSULTATION', 'PRODUCT_INFO', 'PRODUCT_DESCRIPTION']
+
+
+class DefectReference(BaseModel):
+    role: ReferenceRole
+    filename: str = Field(min_length=1, max_length=255)
+    # Whole extracted text of the document. The total is capped in defect_review.plan (refused, never truncated).
+    text: str = Field(max_length=10_000_000)
+
+
+class DefectBlock(BaseModel):
+    blockId: str = Field(min_length=1, max_length=64)
+    text: str = Field(max_length=10_000)
+
+
+class DefectTarget(BaseModel):
+    role: Literal['MANUAL', 'PRODUCT_DESCRIPTION']
+    filename: str = Field(min_length=1, max_length=255)
+    blocks: list[DefectBlock] = Field(min_length=1, max_length=5000)
+
+    @model_validator(mode='after')
+    def block_ids_are_unique(self):
+        if len({block.blockId for block in self.blocks}) != len(self.blocks):
+            raise ValueError('blockId must be unique within a target')
+        return self
+
+
+class ScreenNode(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    kind: str = Field(min_length=1, max_length=40)
+    location: str = Field(default='', max_length=500)
+    path: str = Field(default='', max_length=1000)
+
+
+class ScreenPage(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    url: str = Field(default='', max_length=2000)
+    title: str = Field(default='', max_length=500)
+    text: str = Field(default='', max_length=1500)
+
+
+class ScreenRow(BaseModel):
+    rowId: str = Field(min_length=1, max_length=200)
+    functionName: str = Field(default='', max_length=500)
+    location: str = Field(default='', max_length=1000)
+    nodeIds: list[str] = Field(default_factory=list, max_length=100)
+
+
+class Screens(BaseModel):
+    # 메뉴 위치(03 승인 메뉴)는 선택이다. 없으면 nodes·rows 가 비고 수집 페이지(pages)만 근거가 된다
+    menuJobId: str | None = Field(default=None, min_length=1, max_length=100)
+    menuRevision: int | None = Field(default=None, ge=0)
+    crawlJobId: str | None = Field(default=None, max_length=100)
+    nodes: list[ScreenNode] = Field(max_length=5000)
+    pages: list[ScreenPage] = Field(max_length=1000)
+    rows: list[ScreenRow] = Field(max_length=5000)
+
+
+class ExecutionItem(BaseModel):
+    caseId: str = Field(min_length=1, max_length=200)
+    featureId: str = Field(default='', max_length=200)
+    title: str = Field(default='', max_length=500)
+    steps: str = Field(default='', max_length=500)
+    expected: str = Field(default='', max_length=500)
+    result: Literal['P', 'F', 'N', 'A']
+    actualResult: str = Field(default='', max_length=500)
+    reason: str = Field(default='', max_length=500)
+
+
+class Execution(BaseModel):
+    runId: str = Field(min_length=1, max_length=100)
+    items: list[ExecutionItem] = Field(max_length=5000)
+
+
+class PreviousDecision(BaseModel):
+    criterionId: str = Field(min_length=1, max_length=40)
+    decision: Literal['CONFIRMED', 'DISMISSED']
+    title: str = Field(default='', max_length=500)
+    quote: str = Field(default='', max_length=200)
+
+
+class DefectContext(BaseModel):
+    screens: Screens | None = None
+    execution: Execution | None = None
+    previousDecisions: list[PreviousDecision] = Field(default_factory=list, max_length=200)
+
+
+class ChecklistItem(BaseModel):
+    # 04 TC 템플릿의 문서 체크리스트 항목(제품설명서·사용자취급설명서)
+    id: str = Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_.-]+$')
+    role: Literal['MANUAL', 'PRODUCT_DESCRIPTION']
+    item: str = Field(min_length=1, max_length=1000)
+    condition: str = Field(default='', max_length=500)
+    expected: str = Field(default='', max_length=500)
+    defectSummary: str = Field(min_length=1, max_length=200)
+    severity: Literal['H', 'M', 'L', ''] = ''
+    defectContent: str = Field(default='', max_length=1000)
+    qualityCharacteristic: str = Field(default='', max_length=100)
+
+
+class DefectReviewRequest(BaseModel):
+    jobId: UUID
+    attempt: int = Field(ge=1)
+    checks: list[Literal['TYPO', 'EOL', 'DOC_CONTENT', 'DOC_REFERENCE', 'DOC_MENU', 'DOC_EXECUTION', 'CHECKLIST']] = Field(max_length=7)
+    references: list[DefectReference] = Field(max_length=6)
+    targets: list[DefectTarget] = Field(min_length=1, max_length=2)
+    context: DefectContext
+    checklist: list[ChecklistItem] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode='after')
+    def roles_are_unique(self):
+        if len({item.role for item in self.references}) != len(self.references):
+            raise ValueError('reference roles must be unique')
+        if len({item.role for item in self.targets}) != len(self.targets):
+            raise ValueError('target roles must be unique')
+        if len({item.id for item in self.checklist}) != len(self.checklist):
+            raise ValueError('checklist ids must be unique')
+        return self
+
+
+def defect_request(body: dict):
+    try:
+        request = DefectReviewRequest.model_validate(body)
+    except ValidationError:
+        # The error text can echo document content, so only the code is returned.
+        raise HTTPException(422, 'INVALID_DEFECT_REVIEW_INPUT')
+    if not any(check in defect_review.CLAUDE_CHECKS for check in request.checks):
+        raise HTTPException(400, 'NO_CLAUDE_CHECKS')
+    return request
+
+
+@app.get('/defect-reviews/fingerprint', dependencies=[Depends(internal)])
+def defect_fingerprint():
+    try:
+        return {'fingerprint': defect_review.fingerprint()}
+    except Exception as error:
+        raise review_failure(error)
+
+
+@app.post('/defect-reviews/batches', dependencies=[Depends(internal)])
+def create_defect_batch(body: dict):
+    request = defect_request(body)
+    try:
+        return defect_review.submit(request)
+    except Exception as error:
+        raise review_failure(error)
+
+
+@app.get('/defect-reviews/batches/{batch_id}', dependencies=[Depends(internal)])
+def defect_batch_status(batch_id: str):
+    try:
+        return defect_review.batch_progress(batch_id)
+    except Exception as error:
+        raise review_failure(error)
+
+
+@app.post('/defect-reviews/batches/{batch_id}/results', dependencies=[Depends(internal)])
+def defect_batch_results(batch_id: str, body: dict):
+    request = defect_request(body)
+    try:
+        progress = defect_review.batch_progress(batch_id)
+    except Exception as error:
+        raise review_failure(error)
+    if progress['status'] != 'ended':
+        raise HTTPException(409, 'BATCH_NOT_ENDED')
+    try:
+        return defect_review.results(request, batch_id)
+    except Exception as error:
+        raise review_failure(error)
+
+
+@app.post('/crawl-reviews', dependencies=[Depends(internal)])
+def crawl_review_call(body: dict):
+    """02 화면 수집의 이상 항목을 Claude가 판정한다. 실패해도 수집은 계속되므로 오류 코드만 돌려준다."""
+    try:
+        return crawl_review.review(body)
+    except crawl_review.ReviewInputError as error:
+        raise HTTPException(422, str(error))
+    except cc.ClaudeError as error:
+        raise HTTPException(503, error.code)
+
+
+@app.post('/tc-plans', dependencies=[Depends(internal)])
+def tc_plan_call(body: dict):
+    """05 시험 계획: 기능 하나의 TC마다 실행·해당 없음·자료 필요·수동을 정한다."""
+    try:
+        return tc_plan.plan(body)
+    except tc_plan.PlanInputError as error:
+        raise HTTPException(422, str(error))
+    except cc.ClaudeError as error:
+        raise HTTPException(503, error.code)
+
+
+@app.get('/llm-models', dependencies=[Depends(internal)])
+def llm_model_assignments():
+    """용도마다 지금 쓰는 모델(제공자·유료 여부). 화면 안내와 호출 방식(로컬은 한 번에 하나) 결정에 쓴다."""
+    try:
+        return {'uses': llm_models.assignments()}
+    except ValueError as error:
+        raise HTTPException(503, 'LLM_NOT_CONFIGURED') from None

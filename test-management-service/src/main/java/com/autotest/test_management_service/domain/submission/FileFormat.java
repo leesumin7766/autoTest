@@ -9,7 +9,8 @@ public enum FileFormat {
     HWP,
     HWPX,
     XLSX,
-    XLS;
+    XLS,
+    TXT;
 
     public static FileFormat fromExtension(String extension) {
         if (extension == null || extension.isBlank()) {
@@ -29,6 +30,7 @@ public enum FileFormat {
             case "HWPX" -> HWPX;
             case "XLSX" -> XLSX;
             case "XLS" -> XLS;
+            case "TXT" -> TXT;
             default -> throw new IllegalArgumentException("Unsupported file extension: " + extension);
         };
     }

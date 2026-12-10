@@ -139,7 +139,7 @@ class SubmissionDatabaseIntegrationTest {
         assertNotNull(extractedText);
         assertEquals(true, extractedText.contains("Known spreadsheet body"));
 
-        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id))
+        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id).header("X-Member-Id", "1"))
                         .andExpect(status().isOk())
                         .andReturn().getResponse().getContentAsString());
         assertEquals(id.toString(), getBody.get("submissionId").asText());
@@ -164,7 +164,7 @@ class SubmissionDatabaseIntegrationTest {
         assertEquals("", jdbcTemplate.queryForObject(
             "SELECT extracted_text FROM submission_files WHERE submission_id = ?", String.class, id));
 
-        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id))
+        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id).header("X-Member-Id", "1"))
                         .andExpect(status().isOk())
                         .andReturn().getResponse().getContentAsString());
         assertEquals("FAILED", getBody.get("status").asText());
@@ -193,7 +193,7 @@ class SubmissionDatabaseIntegrationTest {
         assertEquals("PARSED", jdbcTemplate.queryForObject(
             "SELECT status FROM submissions WHERE submission_id = ?", String.class, id));
 
-        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id))
+        JsonNode getBody = objectMapper.readTree(mockMvc.perform(get("/api/submissions/{id}", id).header("X-Member-Id", "1"))
             .andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString());
         assertEquals(3, getBody.get("documents").size());
@@ -320,6 +320,31 @@ class SubmissionDatabaseIntegrationTest {
     }
 
     @Test
+    void newRoleFailedDocumentStaysReplaceableWhileCoreDeliveryIsDelivered() throws Exception {
+        stubStorage();
+        byte[] workbook = createWorkbook(true);
+        UUID id = UUID.fromString(upload("agreement.xlsx", workbook).get("submissionId").asText());
+        submissionIds.add(id);
+        uploadAdditional(id, "FUNCTION_LIST", "empty-functions.xlsx", createWorkbook(false));
+        uploadAdditional(id, "MANUAL", "manual.xlsx", workbook);
+        uploadAdditional(id, "CONSULTATION", "empty-consultation.xlsx", createWorkbook(false));
+        jdbcTemplate.update("""
+                INSERT INTO submission_ai_deliveries (submission_id, status, attempt_count, updated_at)
+                VALUES (?, 'DELIVERED', 1, now())
+                """, id);
+        when(aiDocumentDeliveryService.getStatus(id)).thenReturn(
+            new AiDocumentDeliveryService.DeliveryResult("DELIVERED", 1, null, null));
+
+        assertEquals(409, replaceRole(id, "FUNCTION_LIST", "functions.pdf", "application/pdf", createPdf("Function list")));
+        assertEquals(200, replaceRole(id, "CONSULTATION", "consultation.pdf", "application/pdf", createPdf("Consultation")));
+        assertEquals("consultation.pdf", jdbcTemplate.queryForObject(
+            "SELECT original_filename FROM submission_files WHERE submission_id = ? AND role = 'CONSULTATION'",
+            String.class, id));
+        assertEquals("DELIVERED", jdbcTemplate.queryForObject(
+            "SELECT status FROM submission_ai_deliveries WHERE submission_id = ?", String.class, id));
+    }
+
+    @Test
     void concurrentReplacementOfSameFailedFileCommitsExactlyOneNewDocument() throws Exception {
         stubStorage();
         JsonNode failed = upload("empty.xlsx", createWorkbook(false));
@@ -410,8 +435,12 @@ class SubmissionDatabaseIntegrationTest {
     }
 
     private int replace(UUID id, String filename, String contentType, byte[] content) throws Exception {
+        return replaceRole(id, "AGREEMENT", filename, contentType, content);
+    }
+
+    private int replaceRole(UUID id, String role, String filename, String contentType, byte[] content) throws Exception {
         MockMultipartFile file = new MockMultipartFile("file", filename, contentType, content);
-        return mockMvc.perform(multipart("/api/submissions/{id}/files/{role}/replace", id, "AGREEMENT")
+        return mockMvc.perform(multipart("/api/submissions/{id}/files/{role}/replace", id, role)
                         .file(file)
                         .header("X-Member-Id", "1"))
                 .andReturn().getResponse().getStatus();

@@ -13,6 +13,7 @@ public final class FileTypeResolver {
     private static final Set<String> PDF_MIMES = Set.of("application/pdf");
     private static final Set<String> EXCEL_MIMES = Set.of("application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     private static final Set<String> HWP_MIMES = Set.of("application/x-hwp", "application/haansofthwp", "application/vnd.hancom.hwp", "application/vnd.hancom.hwp.document", "application/hwp", "application/vnd.hancom.hwpx");
+    private static final Set<String> TEXT_MIMES = Set.of("text/plain", "", "application/octet-stream");
     private static final Set<String> WORD_MIMES = Set.of("application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
 
     public SubmissionType resolve(String originalFilename, String contentType) {
@@ -37,6 +38,10 @@ public final class FileTypeResolver {
         }
         if (("doc".equals(extension) || "docx".equals(extension)) && WORD_MIMES.contains(mime)) {
             return SubmissionType.WORD;
+        }
+        // 텍스트 파일은 브라우저·OS 마다 MIME 을 다르게 붙이므로(text/plain, 비어 있음, octet-stream) 확장자로 정한다
+        if ("txt".equals(extension) && TEXT_MIMES.contains(mime)) {
+            return SubmissionType.TEXT;
         }
 
         throw new com.autotest.test_management_service.exception.TestManagementException(com.autotest.test_management_service.exception.TestManagementErrorCode.DOCUMENT_FORMAT_UNSUPPORTED);

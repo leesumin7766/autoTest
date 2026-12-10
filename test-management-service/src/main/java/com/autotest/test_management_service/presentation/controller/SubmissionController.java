@@ -91,7 +91,8 @@ public class SubmissionController {
         boolean closed = "PENDING".equals(delivery.status()) || "DELIVERED".equals(delivery.status())
                 || (delivery.attempts() > 0 && !"BLOCKED".equals(delivery.status())
                     && !"NOT_READY".equals(delivery.status()));
-        if (closed) {
+        // New roles are outside the AI delivery, so their replacement is not closed by it.
+        if (closed && role.isCorePipelineRole()) {
             throw new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.STATE_CONFLICT);
         }
         SubmittedDocument document = submissionService.replaceFailedDocument(
@@ -101,14 +102,17 @@ public class SubmissionController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<SubmissionResponse> findById(@PathVariable UUID id) {
-        return submissionService.findById(SubmissionId.of(id))
-            .map(submission -> SubmissionResponse.from(
+    public ResponseEntity<SubmissionResponse> findById(@PathVariable UUID id,
+            @RequestHeader("X-Member-Id") Long memberId) {
+        Submission submission = submissionService.findById(SubmissionId.of(id))
+                .orElseThrow(() -> new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.RESOURCE_NOT_FOUND));
+        if (!submission.memberId().equals(new MemberId(memberId))) {
+            throw new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.ACCESS_DENIED);
+        }
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(SubmissionResponse.from(
                 submission,
                 submissionService.findDocumentsBySubmissionId(submission.submissionId()),
-                aiDocumentDeliveryService.getStatus(id)))
-                .map(ResponseEntity::ok)
-                .orElseThrow(() -> new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.RESOURCE_NOT_FOUND));
+                aiDocumentDeliveryService.getStatus(id)));
     }
 
     @PostMapping("/{id}/ai-delivery/retry")

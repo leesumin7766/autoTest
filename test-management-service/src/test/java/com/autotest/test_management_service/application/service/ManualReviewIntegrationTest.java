@@ -52,16 +52,20 @@ class ManualReviewIntegrationTest {
             .andExpect(jsonPath("$.job.status").value("PARTIAL")).andExpect(jsonPath("$.job.stale").value(true));
         mvc.perform(get("/api/submissions/{id}/manual-reviews?job={job}",id,UUID.randomUUID()).header("X-Member-Id",98001)).andExpect(status().isNotFound());
     }
-    @Test void changedSourceCannotResumeAndCheckpointIsPreserved() throws Exception {
+    /** 입력(검토 대상 글자)이 작업 때와 다르면 이어하지 않는다. 입력 지문은 작업의 document_hash 와 비교한다 */
+    @Test void changedSourceCannotResume() throws Exception {
         var id=submission();var job=UUID.randomUUID();var file=UUID.randomUUID();
-        jdbc.update("INSERT INTO submission_files(file_id,submission_id,role,file_type,file_format,original_filename,mime_type,stored_path,extracted_text,status,uploaded_at) VALUES(?,?,'MANUAL','PDF','PDF','source.pdf','application/pdf','local:fixture','source text','PARSED',now())",file,id);
-        jdbc.update("INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,total_pages,completed_pages,stage,elapsed_ms) VALUES(?,?,98001,?,'source.pdf',?,'PAUSED',current_date,3,1,'PAUSED',12000)",job,id,file,"0".repeat(64));
-        jdbc.update("INSERT INTO manual_review_pages(job_id,page_no,complete,output) VALUES(?,1,true,'{\"candidates\":[]}'::jsonb)",job);
-        when(storage.load(any())).thenReturn(new ByteArrayInputStream("%PDF-changed".getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        jdbc.update("INSERT INTO submission_files(file_id,submission_id,role,file_type,file_format,original_filename,mime_type,stored_path,extracted_text,status,uploaded_at) VALUES(?,?,'MANUAL','WORD','DOCX','source.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document','local:fixture','source text','PARSED',now())",file,id);
+        jdbc.update("INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,stage,elapsed_ms,options) VALUES(?,?,98001,?,'source.docx',?,'PAUSED',current_date,'CLAUDE_WAITING',12000,'{\"checks\":[\"TYPO\"],\"targets\":[],\"references\":[]}'::jsonb)",job,id,file,"0".repeat(64));
         mvc.perform(post("/api/submissions/{id}/manual-reviews/{job}/resume",id,job).header("X-Member-Id",98001)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MANUAL_REVIEW_INPUT_CHANGED"));
         assertEquals("PAUSED",jdbc.queryForObject("SELECT status FROM manual_review_jobs WHERE job_id=?",String.class,job));
-        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM manual_review_pages WHERE job_id=? AND complete",Integer.class,job));
         mvc.perform(post("/api/submissions/{id}/manual-reviews/{job}/resume",id,job).header("X-Member-Id",98002)).andExpect(status().isForbidden());
+    }
+    /** 검토 대상이 하나도 없으면 시작이 막히고 안내 코드가 나온다 */
+    @Test void startNeedsAManualOrProductDescription() throws Exception {
+        var id=submission();
+        jdbc.update("INSERT INTO submission_files(file_id,submission_id,role,file_type,file_format,original_filename,mime_type,stored_path,extracted_text,status,uploaded_at) VALUES(?,?,'FUNCTION_LIST','WORD','DOCX','list.docx','application/octet-stream','local:list','function list text','PARSED',now())",UUID.randomUUID(),id);
+        mvc.perform(post("/api/submissions/{id}/manual-reviews",id).header("X-Member-Id",98001)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MANUAL_REVIEW_TARGET_REQUIRED"));
     }
     @Test void candidateDecisionsAreOwnedValidatedAndReversible() throws Exception {
         var id=submission();var job=UUID.randomUUID();

@@ -206,7 +206,7 @@ public class ProductDescriptionWorker {
     }
 
     private ContentResult generateContent(ProductDescriptionJob job) throws GatewayException, InterruptedException {
-        List<SubmittedDocument> documents = submissions.findDocumentsBySubmissionId(SubmissionId.of(job.submissionId()));
+        List<SubmittedDocument> documents = pipelineDocuments(job.submissionId());
         if (!job.inputDigest().equals(DocumentDigest.of(documents))) {
             fail(job.jobId(), job.attempt(), job.status(), "INPUT_CHANGED",
                     "검증 이후 문서가 변경되어 생성을 중단했습니다.");
@@ -216,7 +216,7 @@ public class ProductDescriptionWorker {
     }
 
     private ContentCall contentCall(ProductDescriptionJob job) {
-        List<SubmittedDocument> documents = submissions.findDocumentsBySubmissionId(SubmissionId.of(job.submissionId()));
+        List<SubmittedDocument> documents = pipelineDocuments(job.submissionId());
         JsonNode warnings = preflightWarnings(job.submissionId());
         return new ContentCall(
                 job.submissionId(), submissions.findById(SubmissionId.of(job.submissionId())).orElseThrow()
@@ -225,6 +225,12 @@ public class ProductDescriptionWorker {
                 documents.stream().map(document -> new ProductDescriptionGateway.SourceDocument(
                         document.fileId(), document.role().name(), document.originalFilename(),
                         document.format().name(), document.extractedText())).toList());
+    }
+
+    /** Only the documents of the existing pipeline may reach the AI service; the newer roles stay stored. */
+    private List<SubmittedDocument> pipelineDocuments(UUID submissionId) {
+        return submissions.findDocumentsBySubmissionId(SubmissionId.of(submissionId)).stream()
+                .filter(document -> document.role().isCorePipelineRole()).toList();
     }
 
     private JsonNode preflightWarnings(UUID submissionId) {

@@ -2,6 +2,7 @@
 # AUTOTEST_SITE_ADDRESS 예: "192.168.0.10" 또는 "autotest.local, 192.168.0.10"
 {
 	admin off
+	default_sni {$AUTOTEST_DEFAULT_SNI:localhost}
 	skip_install_trust
 	servers {
 		timeouts {
@@ -34,6 +35,8 @@
 			max_size 512MB
 		}
 		reverse_proxy api-gateway:8080 {
+			# Overwrite client input; only the isolated production gateway trusts this header.
+			header_up X-Auth-Client-IP {remote_host}
 			flush_interval -1
 			transport http {
 				dial_timeout 10s

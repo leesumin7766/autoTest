@@ -1,7 +1,8 @@
 // A bounded browser session. Model output can select observed elements, never execute JS.
 const { chromium } = require('playwright');
 const { randomUUID } = require('node:crypto');
-const { login } = require('./remote-agent/engine');
+const { login, loginRequest, scope } = require('./remote-agent/engine');
+const { sessionOptions } = require('./remote-agent/session');
 const mutation = /delete|remove|destroy|reset|purchase|payment|execute|terminate|kill|save|submit|upload|create|삭제|초기화|결제|실행|종료|저장|등록|추가|업로드|적용|승인/i;
 const sessions = new Map();
 const anonymousLoginRules = new Set(['LOGIN-01','LOGIN-03','LOGIN-04','LOGIN-05','LOGIN-06','LOGIN-15','LOGIN-17','LOGIN-18','LOGIN-21']);
@@ -87,9 +88,17 @@ async function open(input) {
     // An ordinary first TC still needs the saved setup login. Only login
     // behavior TCs start anonymously to observe the login form itself.
     const anonymous=requiresAnonymous;
-    if (!['NONE', 'FORM_AUTO', 'BASIC_AUTH'].includes(setup.loginMethod)) throw failure('EXECUTION_LOGIN_UNSUPPORTED');
+    if (!['NONE', 'FORM_AUTO', 'BASIC_AUTH', 'SSO'].includes(setup.loginMethod)) throw failure('EXECUTION_LOGIN_UNSUPPORTED');
+    // Session login: the stored secret is a session (headers, cookies, local storage), never typed into the page.
+    let session = null;
+    if (setup.loginMethod === 'SSO') {
+      if (!input.password) throw failure('EXECUTION_PASSWORD_REQUIRED');
+      try { session = JSON.parse(input.password); } catch { throw failure('EXECUTION_PASSWORD_REQUIRED'); }
+      input = { ...input, password: undefined };
+    }
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR', acceptDownloads: true,
       ignoreHTTPSErrors: setup.automation?.ignoreHTTPSErrors === true,
+      ...(!anonymous && session ? sessionOptions(input.targetUrl, session) : {}),
       ...(!anonymous && setup.loginMethod === 'BASIC_AUTH' ? { httpCredentials: { username: setup.automation.username, password: input.password } } : {}) });
     const page = await context.newPage(); page.setDefaultTimeout(8000);
     const s = { browser, context, page, origins, effects: new Set(), pendingRequests:new Set(),loadTimeout:setup.automation?.pageLoadTimeoutSeconds||15,allowMutation: input.allowMutation === true, observation: null, busy: false, downloads: [], dialogs: [], touched: Date.now(), authenticating: !input.initialEntry && setup.loginMethod === 'FORM_AUTO', blockedRequests: 0 };
@@ -98,12 +107,20 @@ async function open(input) {
     s.authenticating=!anonymous&&setup.loginMethod==='FORM_AUTO';
     page.on('request',request=>{if(['document','xhr','fetch'].includes(request.resourceType()))s.pendingRequests.add(request)});
     page.on('requestfinished',request=>s.pendingRequests.delete(request));page.on('requestfailed',request=>s.pendingRequests.delete(request));
+    const { related, asset } = scope({ targetUrl: input.targetUrl, automation: { allowedOrigins: [] } });
     await context.route('**/*', route => {
       try {
-        safeUrl(route.request().url(), origins);
+        const request = route.request();
+        // The product's own API host (api.example.com for app.example.com): data requests only, login writes on auth paths.
+        if (!origins.has(new URL(request.url()).origin) && asset(request)) return route.continue();
+        if (!origins.has(new URL(request.url()).origin) && !request.isNavigationRequest() && related(request.url())) {
+          if (['GET', 'HEAD', 'OPTIONS'].includes(request.method()) || s.allowMutation || (s.authenticating && loginRequest(request, new Set(), origins, related))) return route.continue();
+          s.blockedRequests++; return route.abort();
+        }
+        safeUrl(request.url(), origins);
         if(s.dedicatedAuthentication&&!['GET','HEAD','OPTIONS'].includes(route.request().method())){
           const u=new URL(route.request().url());
-          if(u.origin!==s.authenticationOrigin||!(s.authPosts.has(u.pathname)||/\/(login|signin|sign-in|authenticate|authentication|session|token)(\/|$)/i.test(u.pathname))){s.blockedRequests++;return route.abort();}
+          if(u.origin!==s.authenticationOrigin||!loginRequest(route.request(),s.authPosts,new Set([s.authenticationOrigin]))){s.blockedRequests++;return route.abort();}
         }
         if (!s.authenticating && !s.allowMutation && !['GET', 'HEAD', 'OPTIONS'].includes(route.request().method())) { s.blockedRequests++; return route.abort(); }
         return route.continue();
@@ -125,7 +142,16 @@ async function open(input) {
       if (!input.password) throw failure('EXECUTION_PASSWORD_REQUIRED');
       await login(page, { targetUrl: input.targetUrl, automation: setup.automation, password: input.password }, new Set());
       s.authenticatedBySetup=true;
-    } else await page.goto(input.targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    } else {
+      let offSite = false;
+      page.on('request', request => { try { if (request.isNavigationRequest() && request.frame() === page.mainFrame() && !origins.has(new URL(request.url()).origin)) offSite = true; } catch {} });
+      await page.goto(input.targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 })
+        .catch(error => { throw !anonymous && session && offSite ? failure('EXECUTION_SESSION_EXPIRED') : error; });
+      if (!anonymous && session) {
+        if (!origins.has(new URL(page.url()).origin) || await page.locator('input[type="password"]').first().isVisible().catch(() => false)) throw failure('EXECUTION_SESSION_EXPIRED');
+        s.authenticatedBySetup = true;
+      }
+    }
     s.authenticating = false;
     s.runId=input.runId;s.attempt=input.attempt;
     if (page.url() === 'about:blank') throw failure('EXECUTION_TARGET_UNREACHABLE');

@@ -31,6 +31,36 @@ class MenuTcGeneratorTest {
         var rows=feature(null);((ObjectNode)rows.get(0)).put("functionName","사용자 삭제");
         assertEquals(84,generator.generate("제품",rows,mapper.createObjectNode()).path("caseCount").asInt());
     }
+    @Test void joinedActionsBecomeOneFeaturePerActionButJoinedObjectsStayOne() {
+        assertEquals(List.of("프로필 정보 조회","프로필 정보 수정"),ActionSplit.actions("프로필 정보 조회 및 수정"));
+        assertEquals(List.of("QPRF 다운로드 내역 조회","QPRF 다운로드 내역 재다운로드"),ActionSplit.actions("QPRF 다운로드 내역 조회 및 재다운로드"));
+        assertEquals(List.of("즐겨찾기 분석 기록 조회","즐겨찾기 분석 기록 필터링"),ActionSplit.actions("즐겨찾기 분석 기록 조회 및 필터링"));
+        assertEquals(List.of("PubChem 물질 검색","상세정보 조회"),ActionSplit.actions("PubChem 물질 검색 및 상세정보 조회"));
+        assertEquals(List.of("사용자 등록","사용자 수정","사용자 삭제"),ActionSplit.actions("사용자 등록·수정·삭제"));
+        for(String one:List.of("대시보드 이용 현황 및 팀 멤버 조회","약관 및 정책 문서 조회","유전독성 2D 및 3D 구조 탐색","유전독성 물질명 및 CAS 번호 검색",
+                "라이선스 및 이용 현황 조회","예측 결과 및 상세 근거 조회","분석 기록 조회 및 확인","추가 이용 횟수 충전 결제","조회 및 조회"))
+            assertEquals(List.of(one),ActionSplit.actions(one),one);
+    }
+    @Test void joinedFeatureGetsTcsPerActionAndLaterActionNamesItsPrerequisiteTc() {
+        var rows=mapper.createArrayNode();var row=rows.addObject().put("featureId","UP-0039").put("functionName","프로필 정보 조회 및 수정")
+            .put("featureType","CRUD").put("description","프로필을 조회하고 수정하는 기능");
+        row.putArray("featurePath").add("TOXFENCE").add("Settings").add("프로필 관리").add("프로필 정보 조회 및 수정");row.putArray("evidence");
+        var output=generator.generate("제품",rows,mapper.createObjectNode());
+        assertEquals(1,output.path("featureCount").asInt());assertEquals(2,output.path("actionFeatureCount").asInt());
+        var read=new ArrayList<JsonNode>();var update=new ArrayList<JsonNode>();
+        output.path("testCases").forEach(tc->{if("UP-0039#1".equals(tc.path("featureId").asText()))read.add(tc);if("UP-0039#2".equals(tc.path("featureId").asText()))update.add(tc);});
+        assertEquals(16,read.size());assertEquals(16,update.size());
+        assertEquals("프로필 정보 수정",update.get(0).path("featurePath").get(3).asText());
+        // A single action lets the operation-specific wording apply; the joined name could not get it.
+        assertTrue(update.get(0).path("scenario").asText().startsWith("프로필 정보 수정:"),update.get(0).path("scenario").asText());
+        assertTrue(read.get(0).path("scenario").asText().startsWith("프로필 정보 조회"),read.get(0).path("scenario").asText());
+        assertTrue(read.stream().allMatch(tc->tc.path("prerequisite").isMissingNode()));
+        for(var tc:update){
+            assertEquals(read.get(0).path("id").asText(),tc.path("prerequisite").path("caseId").asText());
+            assertEquals("UP-0039",tc.path("splitFrom").path("featureId").asText());
+        }
+        assertEquals("UP-0039",read.get(0).path("splitFrom").path("featureId").asText());
+    }
     ArrayNode feature(String type) {
         var rows=mapper.createArrayNode();var row=rows.addObject().put("featureId","feature-1").put("functionName","파일 업로드").put("description","파일을 업로드하는 기능");
         if(type!=null)row.put("featureType",type);row.putArray("featurePath").add("제품").add("업로드");row.putArray("evidence");return rows;

@@ -5,7 +5,7 @@
 `common-lib/exception`의 `BaseErrorCode`는 `getCode/getMessage/getStatus`를 제공한다. `CommonException`은 모든 서비스의 `BaseErrorCode`를 받는다. 공통 `GlobalExceptionHandler`는 사용자용 메시지와 서버에서 생성한 추적 ID만 반환한다. 상세 예외는 서버 로그에 남기고 요청 본문·계정정보를 응답에 포함하지 않는다.
 
 ```json
-{"code":"DOCUMENT_FORMAT_UNSUPPORTED","message":"허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word만 업로드 가능합니다.","traceId":"서버가 생성한 UUID"}
+{"code":"DOCUMENT_FORMAT_UNSUPPORTED","message":"허용되지 않은 파일 형식입니다. PDF, Excel, HWP, Word, TXT만 업로드 가능합니다.","traceId":"서버가 생성한 UUID"}
 ```
 
 HTTP 번호는 응답 상태로 전달하며 메시지에 `400:`처럼 붙이지 않는다. enum은 HTTP 번호별 주석으로 묶는다. 응답의 `X-Trace-Id`와 본문의 `traceId`는 동일하다.

@@ -5,5 +5,6 @@ public enum SubmissionType {
     EXCEL,
     HWP,
     WORD,
+    TEXT,
     UNKNOWN
 }

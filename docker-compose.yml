@@ -37,6 +37,11 @@ services:
       db:
         condition: service_healthy
     environment:
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      AUTH_BOOTSTRAP_ADMIN_USERNAME: ${AUTH_BOOTSTRAP_ADMIN_USERNAME:-}
+      AUTH_BOOTSTRAP_ADMIN_PASSWORD: ${AUTH_BOOTSTRAP_ADMIN_PASSWORD:-}
+      AUTH_BOOTSTRAP_ADMIN_DISPLAY_NAME: ${AUTH_BOOTSTRAP_ADMIN_DISPLAY_NAME:-Administrator}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/autotest
       SPRING_DATASOURCE_USERNAME: test
       SPRING_DATASOURCE_PASSWORD: test
@@ -110,6 +115,8 @@ services:
       context: .
       dockerfile: api-gateway/Dockerfile
     environment:
+      # 로그인 토큰 서명 키(auth-service 와 같은 값)
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
       # 외부 프로그램용 API 키 해시(name:memberId:sha256, 쉼표 구분). 발급: node scripts/new-api-key.mjs
       AUTOTEST_API_KEYS: ${AUTOTEST_API_KEYS:-}
     ports:
@@ -145,7 +152,7 @@ services:
       EXECUTION_CLAUDE_MODEL: ${EXECUTION_CLAUDE_MODEL:-claude-opus-5-5}
       EXECUTION_CLAUDE_EFFORT: ${EXECUTION_CLAUDE_EFFORT:-medium}
       EXECUTION_CLAUDE_FALLBACKS: ${EXECUTION_CLAUDE_FALLBACKS:-default}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-${CLAUDE_API_KEY:-}}
       # TC 판정: jev(기본) | claude. SHADOW 에 다른 판정을 넣으면 결과를 바꾸지 않고 나란히 기록한다.
       EXECUTION_JUDGE_PROVIDER: ${EXECUTION_JUDGE_PROVIDER:-jev}
       EXECUTION_JUDGE_SHADOW: ${EXECUTION_JUDGE_SHADOW:-}
@@ -201,12 +208,28 @@ services:
     profiles: [manual-review]
     image: autotest-manual-review:cpu-v1
     build: ./manual-review-service
-    networks: [manual_review]
-    # Only TMS and local Ollama are reachable. No host port or internet egress.
+    # manual_review: internal network to TMS and Ollama (no internet). manual_review_egress: outbound HTTPS to the
+    # Claude API only (2026-12-07 decision: manual-defect review may send data to Claude Opus). No host port is published.
+    networks: [manual_review, manual_review_egress]
     environment:
       PRODUCT_DESCRIPTION_INTERNAL_TOKEN: ${PRODUCT_DESCRIPTION_INTERNAL_TOKEN:?Set internal token}
       OLLAMA_BASE_URL: http://ollama:11434
       MANUAL_REVIEW_QWEN_MODEL: ${MANUAL_REVIEW_QWEN_MODEL:-qwen3:4b}
+      # Claude: mock (default, no network) or real. ANTHROPIC_API_KEY is read only in real mode. CLAUDE_API_KEY in .env is accepted as the same key.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-${CLAUDE_API_KEY:-}}
+      MANUAL_REVIEW_CLAUDE_MODE: ${MANUAL_REVIEW_CLAUDE_MODE:-mock}
+      # LLM 모델(Claude haiku/sonnet/opus, 로컬 qwen)·용도 배정은 manual-review-service/llm_models.py 한 곳에 있다. 비워 두면 코드 기본값.
+      # 예) LLM_USE_TC_PLAN=qwen3:8b 이면 05 시험 계획을 컨테이너의 로컬 Qwen 8B 로(비용 없음). Qwen 은 버전(qwen3.8:27b·qwen3:8b·qwen3:4b)까지 구분한다.
+      # 'qwen' 만 쓰면 LLM_MODEL_QWEN(비우면 qwen3.8:27b). 예전 이름 CLAUDE_USE_* 도 받는다.
+      LLM_USE_MANUAL_REVIEW: ${LLM_USE_MANUAL_REVIEW:-}
+      LLM_USE_CRAWL_REVIEW: ${LLM_USE_CRAWL_REVIEW:-}
+      LLM_USE_TC_PLAN: ${LLM_USE_TC_PLAN:-}
+      LLM_MODEL_HAIKU: ${LLM_MODEL_HAIKU:-}
+      LLM_MODEL_SONNET: ${LLM_MODEL_SONNET:-}
+      LLM_MODEL_OPUS: ${LLM_MODEL_OPUS:-}
+      LLM_MODEL_QWEN: ${LLM_MODEL_QWEN:-}
+      LLM_QWEN_VISION: ${LLM_QWEN_VISION:-}
+      LLM_OLLAMA_URL: ${LLM_OLLAMA_URL:-}
       OCR_CPU_THREADS: "4"
       OMP_NUM_THREADS: "4"
       MKL_NUM_THREADS: "4"
@@ -223,6 +246,7 @@ services:
 networks:
   manual_review:
     internal: true
+  manual_review_egress:
 
 volumes:
   playwright_credentials:

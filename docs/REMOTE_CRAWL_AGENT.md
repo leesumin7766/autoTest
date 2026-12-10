@@ -16,6 +16,29 @@ V18은 `playwright_crawl_pages.navigation` JSONB에 원본 관찰을 보존한�
 
 표시 중인 허용 사이트 iframe의 본문 텍스트·UI 요소·링크를 함께 저장하고, 프레임 안의 입력란도 마스킹한다. URL의 query나 토큰은 저장하지 않으며 라우팅 상태 차이는 원본 주소의 해시로만 화면 지문에 반영한다.
 
+## 접속이 막히는 제품 — query 주소·세션 로그인·직접 로그인 (2026-12-08)
+
+**query 가 붙은 주소**: 시작 URL 에 `?…`·`#…`가 있어도 그대로 쓴다(계정정보 `id:pw@`만 거부). Vercel 보호 배포처럼 공유 링크(`?_vercel_share=…`)를 열어야 접근 쿠키를 받는 제품은 그 링크를 시작 URL 로 넣으면 된다. 로그인 페이지 URL 이 따로 있고 시작 URL 에 query 가 있으면, 로그인 전에 시작 URL 을 먼저 열어 쿠키를 받은 뒤 로그인 페이지로 간다. 수집 화면 주소는 기존대로 query 를 빼고 저장한다.
+
+**세션 로그인** (`login_method = SSO`, 화면 이름 "세션 로그인"): SSO·2단계 인증·보안문자처럼 아이디·비밀번호 자동 입력이 안 되는 제품용이다. 비밀번호 열(`password_ciphertext`)에 아래 JSON 을 암호화해 저장한다. 마이그레이션은 없다.
+
+```json
+{"headers": {"x-vercel-protection-bypass": "…", "Authorization": "Bearer …"},
+ "cookies": [{"name": "session", "value": "…", "domain": "test.example.com"}],
+ "origins": [{"origin": "https://test.example.com", "localStorage": [{"name": "token", "value": "…"}]}]}
+```
+
+- **넣는 방법 1 — 직접 로그인해 받기**(Invicti 의 대화형 로그인과 같은 방식): 원격 실행 PC 를 고르고 **원격 PC에서 직접 로그인해 세션 받기**를 누른다. 그 PC 에 보이는 브라우저가 열리고, 사용자가 평소처럼 로그인한 뒤 오른쪽 아래 **로그인 완료** 버튼을 누르면 허용 사이트의 쿠키·localStorage 만 받아 암호화한다. 10분 안에 누르지 않거나 창을 닫으면 `SESSION_CAPTURE_CANCELED`. 서버 실행기에는 화면이 없어 원격 PC 에서만 된다(`SESSION_CAPTURE_REMOTE_ONLY`).
+- **넣는 방법 2 — 직접 붙여 넣기**: 요청 헤더(`이름: 값` 줄, `Cookie:` 줄은 쿠키로 바뀜)나 브라우저 세션 JSON(쿠키 배열 또는 Playwright storageState).
+- **받은 세션 저장**: 직접 로그인 결과는 그 로그인 테스트 작업 행에 암호화해 두고 `check_result.sessionCaptured=true`로 표시한다. 같은 사이트의 세션 로그인 설정이 있으면 바로 바꿔 넣고, 없으면 설정 저장 때 붙인다.
+- **사용**: 연결·로그인 테스트, 화면 수집, 05 시험 실행이 같은 세션으로 브라우저를 연다. 시작 화면이 다른 사이트로 넘어가거나 비밀번호 입력칸이 보이면 `SESSION_EXPIRED`로 멈춘다. 05 에서는 `EXECUTION_SESSION_EXPIRED`.
+- **원격 실행기**: `crawl-session-v1`을 지원하는 새 패키지가 필요하다. 예전 실행기는 세션 로그인 작업을 받지 않고 `AGENT_UPDATE_REQUIRED`로 끝낸다.
+
+**그 밖의 막힘**
+
+- **SPA 로그인**: 로그인 중에는 `/api/auth`, `/oauth/token`, `/sessions` 같은 인증 경로나 로그인 페이지가 보낸 POST·PUT·PATCH 를 허용한다. 로그인 뒤 화면이 보내는 쓰기 요청은 계속 막는다.
+- **다른 사이트로 이동**: 허용 범위 밖으로 넘어가면 그 사이트 주소(호스트)만 `check_result.blockedHost`로 남기고 화면에 "이동하려던 사이트"로 보여 준다. 로그인용 사이트면 허용 사이트에 추가하거나 세션 로그인을 쓴다.
+
 ## 기본 접속·로그인 테스트
 
 기본 실행 위치는 현재 서버의 `crawler-service` Playwright다. 별도 실행기 등록 없이 URL과 권한 확인을 입력하고 **Test Connection**을 누른다. 이 검사는 로그인·화면 수집을 하지 않고 브라우저에서 HTTP 응답이 도착하는지만 확인한다. 401/403/500도 연결 응답이므로 HTTP 상태를 함께 표시하며 정상 로그인이나 제품 정상 동작으로 해석하지 않는다.

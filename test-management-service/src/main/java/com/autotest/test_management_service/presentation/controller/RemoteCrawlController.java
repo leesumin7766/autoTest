@@ -45,7 +45,7 @@ public class RemoteCrawlController {
         var session=wire.open(agent,action,timestamp,nonce,raw);
         Object result=switch(action) {
             case "heartbeat" -> { service.seen(agent); yield Map.of("accepted",true); }
-            case "claim" -> service.claim(agent,hasCapability(session.body(),"crawl-resume-v1"),hasCapability(session.body(),"crawl-targeted-retry-v1"));
+            case "claim" -> service.claim(agent,hasCapability(session.body(),"crawl-resume-v1"),hasCapability(session.body(),"crawl-targeted-retry-v1"),hasCapability(session.body(),"crawl-session-v1"));
             case "event" -> service.worker(agent,session.body());
             default -> throw new ProductDescriptionException(HttpStatus.BAD_REQUEST,"AGENT_ACTION_INVALID","지원하지 않는 실행기 요청입니다.");
         };
@@ -77,6 +77,10 @@ public class RemoteCrawlController {
     @GetMapping("/api/submissions/{submission}/playwright-crawls/{job}/pages/{index}")
     public ResponseEntity<JsonNode> evidence(@PathVariable UUID submission,@PathVariable UUID job,@PathVariable int index,@RequestHeader("X-Member-Id") long member) {
         return response(service.evidence(submission,member,job,index));
+    }
+    @GetMapping("/api/submissions/{submission}/playwright-crawls/{job}/trace")
+    public ResponseEntity<?> trace(@PathVariable UUID submission,@PathVariable UUID job,@RequestHeader("X-Member-Id") long member) {
+        return response(service.trace(submission,member,job));
     }
     @GetMapping("/api/submissions/{submission}/playwright-crawls/{job}/menu-tree")
     public ResponseEntity<?> menuTree(@PathVariable UUID submission,@PathVariable UUID job,@RequestHeader("X-Member-Id") long member) {

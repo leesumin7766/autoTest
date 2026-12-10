@@ -21,6 +21,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 @Service
 public class PlaywrightSetupService {
+    /** 비밀값이 있는 로그인 방식. SSO 는 세션 로그인(요청 헤더·브라우저 세션)이다 */
+    static final Set<String> SECRET_METHODS = Set.of("FORM_AUTO", "BASIC_AUTH", "SSO");
+    private static final String SESSION_REQUIRED = "세션 정보(요청 헤더·쿠키)를 넣거나, 원격 PC에서 직접 로그인해 세션을 받아 주세요.";
     private static final Set<String> LOGIN_METHODS = Set.of("NONE", "FORM_AUTO", "BASIC_AUTH", "MANUAL", "SSO", "OTHER");
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
             "(?i)\\b(password|passwd|pwd|token|cookie|secret|authorization|api[-_ ]?key)\\b\\s*[:=]\\s*\\S+");
@@ -53,7 +56,7 @@ public class PlaywrightSetupService {
 
     String verifiedDigest(UUID id,long memberId) { return verifyReadySubmission(id,memberId).digest(); }
 
-    public record Prepared(SetupView setup,String passwordCiphertext) {
+    public record Prepared(SetupView setup,String passwordCiphertext,boolean captureSession) {
         @Override public String toString() { return "PreparedBrowserCheck[redacted]"; }
     }
     Prepared prepareCheck(UUID id,long member,SetupRequest request,boolean connectionOnly) {
@@ -66,9 +69,12 @@ public class PlaywrightSetupService {
             request=new SetupRequest(request.targetUrl(),"NONE","","","","",request.testEnvironmentConfirmed(),automation,null,false);
         }
         validate(request); automation.validate(request.targetUrl().trim(),request.loginMethod());
-        String secret=null;
-        if(Set.of("FORM_AUTO","BASIC_AUTH").contains(request.loginMethod())) {
-            if(request.password()!=null && !request.password().isEmpty()) secret=credentialCipher.encrypt(id,request.password());
+        String secret=null;boolean capture=false;
+        if(SECRET_METHODS.contains(request.loginMethod())) {
+            boolean session="SSO".equals(request.loginMethod());
+            if(session && SessionSecret.captureRequest(mapper,request.password())) capture=true;
+            else if(request.password()!=null && !request.password().isEmpty())
+                secret=credentialCipher.encrypt(id,session?SessionSecret.normalize(mapper,request.password()):request.password());
             else {
                 var old=jdbc.query("SELECT target_url,login_method,automation_config::text,password_ciphertext FROM playwright_crawl_setups WHERE submission_id=? AND member_id=?",
                         (rs,n)->new SavedLogin(rs.getString(1),rs.getString(2),readAutomation(rs.getString(3)),rs.getString(4)),id,member)
@@ -76,12 +82,13 @@ public class PlaywrightSetupService {
                 if(old!=null && old.method().equals(request.loginMethod()) && old.automation().username().equals(automation.username())
                         && CrawlAutomation.origin(old.target()).equals(CrawlAutomation.origin(request.targetUrl().trim()))
                         && loginOrigin(old.target(),old.automation()).equals(loginOrigin(request.targetUrl().trim(),automation))) secret=old.ciphertext();
+                if(secret==null && session) secret=capturedSession(id,member,request.targetUrl().trim());
             }
-            if(secret==null) throw error(HttpStatus.BAD_REQUEST,"PLAYWRIGHT_PASSWORD_REQUIRED","로그인 비밀번호를 입력해 주세요.");
+            if(secret==null && !capture) throw error(HttpStatus.BAD_REQUEST,"PLAYWRIGHT_PASSWORD_REQUIRED",session?SESSION_REQUIRED:"로그인 비밀번호를 입력해 주세요.");
         }
         return new Prepared(new SetupView(request.targetUrl().trim(),request.loginMethod(),clean(request.loginInstructions()),
                 clean(request.testAccountLabel()),clean(request.crawlScopeNotes()),clean(request.testDataNotes()),
-                request.testEnvironmentConfirmed(),false,"DRAFT",automation,secret!=null),secret);
+                request.testEnvironmentConfirmed(),false,"DRAFT",automation,secret!=null),secret,capture);
     }
 
     private Verified verifyReadySubmission(UUID id, long memberId) {
@@ -132,18 +139,22 @@ public class PlaywrightSetupService {
         return jdbc.query("SELECT updated_at::text FROM playwright_crawl_setups WHERE submission_id=? AND member_id=?",(rs,n)->rs.getString(1),id,member).stream().findFirst().orElse("");
     }
 
+    /**
+     * 로그인 설정 조회. 로그인 정보는 문서와 따로 기억하므로 문서가 바뀌어도 stale 로 보지 않는다(항상 false).
+     * document_digest 는 저장만 하고 판단에는 쓰지 않는다. 문서 준비 상태 확인(verifyReadySubmission)은 그대로 한다.
+     */
     public SetupView get(UUID id, long memberId) {
-        String currentDigest = verifyReadySubmission(id, memberId).digest();
+        verifyReadySubmission(id, memberId);
         var rows = jdbc.query("""
                 SELECT target_url, login_method, login_instructions, test_account_label,
-                       crawl_scope_notes, test_data_notes, test_environment_confirmed, document_digest,
+                       crawl_scope_notes, test_data_notes, test_environment_confirmed,
                        automation_config::text, password_ciphertext IS NOT NULL AS password_configured
                 FROM playwright_crawl_setups WHERE submission_id=? AND member_id=?
                 """, (rs, row) -> new SetupView(rs.getString("target_url"), rs.getString("login_method"),
                         rs.getString("login_instructions"), rs.getString("test_account_label"),
                         rs.getString("crawl_scope_notes"), rs.getString("test_data_notes"),
                         rs.getBoolean("test_environment_confirmed"),
-                        !currentDigest.equals(rs.getString("document_digest").trim()),
+                        false,
                         "CONFIGURED", readAutomation(rs.getString("automation_config")),
                         rs.getBoolean("password_configured")), id, memberId);
         return rows.stream().findFirst().orElse(null);
@@ -169,19 +180,23 @@ public class PlaywrightSetupService {
                     .stream().findFirst().orElse(null);
             String password = request.password();
             String ciphertext = null;
-            boolean automatic = Set.of("FORM_AUTO", "BASIC_AUTH").contains(request.loginMethod());
+            boolean automatic = SECRET_METHODS.contains(request.loginMethod());
+            boolean session = "SSO".equals(request.loginMethod());
+            if (session && SessionSecret.captureRequest(mapper, password)) password = null;
             if (automatic && !request.clearPassword()) {
                 if (password != null && !password.isEmpty()) {
-                    ciphertext = credentialCipher.encrypt(id, password);
+                    ciphertext = credentialCipher.encrypt(id, session ? SessionSecret.normalize(mapper, password) : password);
                 } else if (previous != null && previous.ciphertext() != null
                         && previous.method().equals(request.loginMethod())
                         && previous.automation().username().equals(automation.username())
                         && CrawlAutomation.origin(previous.target()).equals(CrawlAutomation.origin(request.targetUrl().trim()))
                         && loginOrigin(previous.target(), previous.automation()).equals(loginOrigin(request.targetUrl().trim(), automation))) {
                     ciphertext = previous.ciphertext();
+                } else if (session && (ciphertext = capturedSession(id, memberId, request.targetUrl().trim())) != null) {
+                    // 원격 PC에서 직접 로그인해 받은 세션을 설정에 붙인다
                 } else {
-                    throw error(HttpStatus.BAD_REQUEST, "PLAYWRIGHT_PASSWORD_REQUIRED",
-                            "자동 로그인 비밀번호를 입력해 주세요. 계정이나 로그인 사이트를 바꾸면 다시 입력해야 합니다.");
+                    throw error(HttpStatus.BAD_REQUEST, "PLAYWRIGHT_PASSWORD_REQUIRED", session ? SESSION_REQUIRED
+                            : "자동 로그인 비밀번호를 입력해 주세요. 계정이나 로그인 사이트를 바꾸면 다시 입력해야 합니다.");
                 }
             }
             if (automatic && ciphertext == null)
@@ -212,6 +227,17 @@ public class PlaywrightSetupService {
 
     private String clean(String value) { return value == null ? "" : value.trim(); }
 
+    /** 원격 PC에서 직접 로그인해 받은 가장 최근 세션(암호문). 같은 사이트의 것만 */
+    String capturedSession(UUID id, long member, String target) {
+        String origin = CrawlAutomation.origin(target);
+        return jdbc.query("SELECT setup_snapshot->>'targetUrl', password_ciphertext FROM playwright_crawl_jobs"
+                + " WHERE submission_id=? AND member_id=? AND purpose='LOGIN' AND status='COMPLETED'"
+                + " AND check_result->>'sessionCaptured'='true' AND password_ciphertext IS NOT NULL ORDER BY updated_at DESC LIMIT 5",
+                (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, id, member).stream()
+                .filter(row -> { try { return origin.equals(CrawlAutomation.origin(row[0])); } catch (Exception other) { return false; } })
+                .map(row -> row[1]).findFirst().orElse(null);
+    }
+
     private record SavedLogin(String target, String method, CrawlAutomation automation, String ciphertext) { }
 
     private String loginOrigin(String target, CrawlAutomation automation) {
@@ -239,14 +265,14 @@ public class PlaywrightSetupService {
             CrawlAutomation.webUrl(url);
         } catch (IllegalArgumentException invalid) {
             throw error(HttpStatus.BAD_REQUEST, "PLAYWRIGHT_URL_INVALID",
-                    "http 또는 https URL을 입력하세요. URL에 계정정보, query parameter, fragment를 포함하지 마세요.");
+                    "http 또는 https URL을 입력하세요. URL에 계정정보(아이디:비밀번호@)는 넣지 마세요.");
         }
         if (!LOGIN_METHODS.contains(request.loginMethod()))
             throw error(HttpStatus.BAD_REQUEST, "PLAYWRIGHT_LOGIN_METHOD_INVALID", "로그인 방식을 선택해 주세요.");
-        if (request.password() != null && request.password().length() > 4096)
+        if (request.password() != null && request.password().length() > ("SSO".equals(request.loginMethod()) ? SessionSecret.MAX_CHARS : 4096))
             throw error(HttpStatus.BAD_REQUEST, "PLAYWRIGHT_SETUP_TOO_LARGE", "비밀번호가 허용 길이를 초과했습니다.");
         if (request.password() != null && !request.password().isEmpty()
-                && !Set.of("FORM_AUTO", "BASIC_AUTH").contains(request.loginMethod()))
+                && !SECRET_METHODS.contains(request.loginMethod()))
             throw error(HttpStatus.BAD_REQUEST, "PLAYWRIGHT_AUTOMATION_INVALID", "비밀번호는 자동 로그인 방식에서만 입력해 주세요.");
         if (length(request.loginInstructions()) > 2000 || length(request.testAccountLabel()) > 160
                 || length(request.crawlScopeNotes()) > 4000 || length(request.testDataNotes()) > 4000)

@@ -18,10 +18,16 @@ def load_catalog():
 
 
 def candidate(block, kind, quote, start, end):
-    identity = f"{block['page']}:{block['blockId']}:{kind}:{start}:{end}"
-    return {'id': hashlib.sha256(identity.encode()).hexdigest()[:20], 'type': kind,
-            'status': 'NEEDS_REVIEW', 'page': block['page'], 'blockId': block['blockId'],
-            'bbox': block.get('bbox'), 'quote': quote, 'characterStart': start, 'characterEnd': end}
+    if 'page' in block:
+        # Page blocks (PDF path) keep their identity and fields.
+        identity = f"{block['page']}:{block['blockId']}:{kind}:{start}:{end}"
+        place = {'page': block['page'], 'blockId': block['blockId'], 'bbox': block.get('bbox')}
+    else:
+        # Role blocks (06 text flow): the location is the document role and blockId.
+        identity = f"{block['role']}:{block['blockId']}:{kind}:{start}:{end}"
+        place = {'location': {'role': block['role'], 'blockId': block['blockId']}}
+    return dict({'id': hashlib.sha256(identity.encode()).hexdigest()[:20], 'type': kind,
+                 'status': 'NEEDS_REVIEW', 'quote': quote, 'characterStart': start, 'characterEnd': end}, **place)
 
 
 def lifecycle_candidates(block, as_of):
@@ -77,6 +83,14 @@ def chunks(text, limit=1200):
         yield start, min(start + limit, len(text))
 
 
+def lifecycle_check(blocks, as_of):
+    """Software lifecycle candidates for role-located blocks. Code only: no model call, no network."""
+    found = []
+    for block in blocks:
+        found.extend(lifecycle_candidates(block, as_of))
+    return list({c['id']: c for c in found}.values())
+
+
 def review_blocks(blocks, suggest, as_of):
     found, failed, reviewed, retried = [], 0, 0, 0
     failure_codes = {}
@@ -102,6 +116,8 @@ def review_blocks(blocks, suggest, as_of):
 
     for block in blocks:
         found.extend(lifecycle_candidates(block, as_of))
+        if suggest is None:  # typo check turned off: lifecycle only
+            continue
         for start, end in chunks(block['text']):
             inspect(block, start, end)
     catalog = load_catalog()

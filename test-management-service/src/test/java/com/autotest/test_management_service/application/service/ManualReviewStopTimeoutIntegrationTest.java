@@ -46,8 +46,10 @@ class ManualReviewStopTimeoutIntegrationTest {
         jdbc.update("INSERT INTO submissions(submission_id,member_id,product_id,status,uploaded_at) VALUES(?,98301,1,'PARSED',now())",submission);
         jdbc.update("INSERT INTO submission_files(file_id,submission_id,role,file_type,file_format,original_filename,mime_type,stored_path,extracted_text,status,uploaded_at) VALUES(?,?,'MANUAL','PDF','PDF','fixture.pdf','application/pdf','local:fixture','fixture source','PARSED',now())",file,submission);
         try{
-            jdbc.update("INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,stage,error_code,attempt_started_at,updated_at) "
-                +"VALUES(?,?,98301,?,'fixture.pdf',?,'PAUSING',current_date,'PAUSING','STOP_NOT_CONFIRMED',now()-interval '2 minutes',now()-interval '2 minutes')",job,submission,file,"0".repeat(64));
+            // 지문은 지금 입력과 같게, options 가 있고 Claude 결과가 없으니 이어할 Claude 단계가 남은 작업이다
+            var doc=new ManualReviewService.Doc(com.autotest.test_management_service.domain.submission.SubmissionType.MANUAL,file,"fixture.pdf","fixture source");
+            jdbc.update("INSERT INTO manual_review_jobs(job_id,submission_id,member_id,manual_file_id,filename,document_hash,status,as_of,stage,error_code,attempt_started_at,updated_at,options) "
+                +"VALUES(?,?,98301,?,'fixture.pdf',?,'PAUSING',current_date,'PAUSING','STOP_NOT_CONFIRMED',now()-interval '2 minutes',now()-interval '2 minutes','{}'::jsonb)",job,submission,file,ManualReviewService.digest(List.of(doc),List.of(doc)));
             service.reclaimStalePausing();
             assertEquals("PAUSING",jdbc.queryForObject("SELECT status FROM manual_review_jobs WHERE job_id=?",String.class,job),"한도 전에는 기다린다");
 

@@ -1,6 +1,12 @@
+import os
 import unittest
 from datetime import date
-from review import lifecycle_candidates, typo_candidates, review_blocks, chunks, load_catalog, ReviewFailure
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+import app
+from review import lifecycle_candidates, lifecycle_check, typo_candidates, review_blocks, chunks, load_catalog, ReviewFailure
 
 
 class ReviewTest(unittest.TestCase):
@@ -65,6 +71,59 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(0, result['failedChunks'])
         self.assertEqual(2, result['reviewedChunks'])
         self.assertEqual(1, result['retriedChunks'])
+
+
+class EolCheckTest(unittest.TestCase):
+    TOKEN = 'test-token'
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {'PRODUCT_DESCRIPTION_INTERNAL_TOKEN': self.TOKEN})
+        self.env.start()
+        self.client = TestClient(app.app)
+        self.headers = {'X-Internal-Token': self.TOKEN}
+
+    def tearDown(self):
+        self.env.stop()
+
+    @staticmethod
+    def role_block(text, role='MANUAL', block_id='M-3'):
+        return {'role': role, 'blockId': block_id, 'text': text}
+
+    def test_role_located_candidate_carries_location_instead_of_page(self):
+        found = lifecycle_check([self.role_block('지원 OS: Windows 10 Pro', role='PRODUCT_DESCRIPTION', block_id='P-2')],
+                                date(2026, 11, 2))
+        self.assertEqual(1, len(found))
+        self.assertEqual({'role': 'PRODUCT_DESCRIPTION', 'blockId': 'P-2'}, found[0]['location'])
+        self.assertNotIn('page', found[0])
+        self.assertEqual('EOL_SOFTWARE', found[0]['type'])
+        self.assertEqual('2025-10-14', found[0]['reference']['supportEnd'])
+
+    def test_page_located_candidate_keeps_its_page_fields(self):
+        found = lifecycle_candidates({'page': 3, 'blockId': '3:0', 'text': '지원 OS: Windows 10 Pro', 'bbox': None},
+                                     date(2026, 11, 2))
+        self.assertEqual(3, found[0]['page'])
+        self.assertNotIn('location', found[0])
+
+    def test_endpoint_requires_the_internal_token(self):
+        body = {'asOf': '2026-11-02', 'blocks': [self.role_block('Windows 10 Pro')]}
+        self.assertEqual(403, self.client.post('/eol/check', json=body).status_code)
+        self.assertEqual(403, self.client.post('/eol/check', headers={'X-Internal-Token': 'wrong'}, json=body).status_code)
+
+    def test_endpoint_returns_candidates_only(self):
+        body = {'asOf': '2026-11-02', 'blocks': [self.role_block('지원 OS: Windows 10 Pro'),
+                                                  self.role_block('Windows 10은 지원하지 않습니다.', block_id='M-4')]}
+        response = self.client.post('/eol/check', headers=self.headers, json=body)
+        self.assertEqual(200, response.status_code)
+        self.assertEqual({'candidates'}, set(response.json()))
+        candidates = response.json()['candidates']
+        self.assertEqual(1, len(candidates))
+        self.assertEqual({'role': 'MANUAL', 'blockId': 'M-3'}, candidates[0]['location'])
+
+    def test_endpoint_refuses_reference_roles_and_bad_dates(self):
+        bad_role = {'asOf': '2026-11-02', 'blocks': [self.role_block('Windows 10 Pro', role='AGREEMENT')]}
+        self.assertEqual(422, self.client.post('/eol/check', headers=self.headers, json=bad_role).status_code)
+        bad_date = {'asOf': 'tomorrow', 'blocks': []}
+        self.assertEqual(422, self.client.post('/eol/check', headers=self.headers, json=bad_date).status_code)
 
 
 if __name__ == '__main__':

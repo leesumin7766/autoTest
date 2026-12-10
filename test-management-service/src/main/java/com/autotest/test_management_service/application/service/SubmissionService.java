@@ -135,8 +135,10 @@ public class SubmissionService {
                 .filter(document -> document.role() == role)
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("No document exists for submission role: " + role));
-        if (failedDocument.status() != SubmissionStatus.FAILED
-                && !submissionPersistenceService.isAiDeliveryBlocked(submissionId)) {
+        // A BLOCKED core set may replace a parsed core document; new roles are replaceable only when FAILED.
+        boolean blockedCoreReplacement = role.isCorePipelineRole()
+                && submissionPersistenceService.isAiDeliveryBlocked(submissionId);
+        if (failedDocument.status() != SubmissionStatus.FAILED && !blockedCoreReplacement) {
             throw new TestManagementException(DOCUMENT_REPLACE_NOT_ALLOWED);
         }
 

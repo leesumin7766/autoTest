@@ -69,10 +69,12 @@ public class SubmissionPersistenceService {
         ) {
             Submission submission = submissionRepository.findByIdForUpdate(replacement.submissionId())
                     .orElseThrow(() -> new IllegalArgumentException("Submission not found"));
-            if (isReplacementClosed(replacement.submissionId())) {
+            // Only the core pipeline's delivery state locks replacement; new roles are not part of that delivery.
+            boolean corePipeline = replacement.role().isCorePipelineRole();
+            if (corePipeline && isReplacementClosed(replacement.submissionId())) {
                 throw new IllegalStateException("Document replacement is closed after AI delivery starts");
             }
-            boolean blocked = isAiDeliveryBlocked(replacement.submissionId());
+            boolean blocked = corePipeline && isAiDeliveryBlocked(replacement.submissionId());
             SubmissionStatus expectedStatus = submittedDocumentRepository
                     .findBySubmissionId(replacement.submissionId()).stream()
                     .filter(document -> document.fileId().equals(previousFileId))
@@ -148,6 +150,9 @@ public class SubmissionPersistenceService {
         EnumSet<SubmissionType> parsedRoles = EnumSet.noneOf(SubmissionType.class);
         boolean failed = false;
         for (SubmittedDocument document : documents) {
+            if (!document.role().isCorePipelineRole()) {
+                continue;
+            }
             if (document.status() == SubmissionStatus.FAILED) {
                 failed = true;
             } else if (document.status() == SubmissionStatus.PARSED
@@ -160,7 +165,9 @@ public class SubmissionPersistenceService {
         return submissionRepository.save(submission.withProcessingStatus(status));
     }
 
-    private boolean hasAllReadyDocuments(List<SubmittedDocument> documents) {
+    private boolean hasAllReadyDocuments(List<SubmittedDocument> allDocuments) {
+        List<SubmittedDocument> documents = allDocuments.stream()
+                .filter(document -> document.role().isCorePipelineRole()).toList();
         if (documents.size() < REQUIRED_ROLES.size() || documents.size() > REQUIRED_ROLES.size() + 1) {
             return false;
         }
@@ -178,9 +185,10 @@ public class SubmissionPersistenceService {
 
     /** An unreadable optional agreement is treated as omitted; the core documents still gate preflight. */
     public List<SubmittedDocument> deliveryDocuments(List<SubmittedDocument> documents) {
-        return documents.stream().filter(document -> document.role() != SubmissionType.AGREEMENT
-                || (document.status() == SubmissionStatus.PARSED
-                    && document.extractedText() != null && !document.extractedText().isBlank())).toList();
+        return documents.stream().filter(document -> document.role().isCorePipelineRole()
+                && (document.role() != SubmissionType.AGREEMENT
+                    || (document.status() == SubmissionStatus.PARSED
+                        && document.extractedText() != null && !document.extractedText().isBlank()))).toList();
     }
 
     @Transactional(readOnly = true)

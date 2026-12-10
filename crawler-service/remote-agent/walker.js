@@ -1,12 +1,17 @@
 const { chromium } = require('playwright');
-const { scope, normalizedUrl, dangerous, login, visible } = require('./engine');
+const { scope, normalizedUrl, dangerous, logoutWord, login, signedOut, loginRequest } = require('./engine');
 const { navigation, clickNavigation, expandNavigation } = require('./navigation');
 const { waitForScreen, screenState, observe } = require('./screen');
 const { languagePolicy, preferKorean, inspectLanguage } = require('./language');
 const { retryPlan } = require('./retry');
+const { sessionOptions } = require('./session');
 
-async function crawl(job, { signal, onPage, onProgress = async () => {}, browserType = chromium } = {}) {
-  if (!['NONE', 'FORM_AUTO', 'BASIC_AUTH'].includes(job.loginMethod)) throw new Error('LOGIN_METHOD_UNSUPPORTED');
+// Items the crawler could not settle by itself go to a reviewer (Claude, through the management server) once per run.
+const REVIEW_LIMIT = 20, REVIEW_IMAGES = 10;
+const navKey = node => `${node.kind}|${JSON.stringify(node.path)}`;
+
+async function crawl(job, { signal, onPage, onProgress = async () => {}, onReview = null, browserType = chromium } = {}) {
+  if (!['NONE', 'FORM_AUTO', 'BASIC_AUTH', 'SSO'].includes(job.loginMethod)) throw new Error('LOGIN_METHOD_UNSUPPORTED');
   const options = job.automation, policy = scope(job);
   const seconds = options.pageLoadTimeoutSeconds ?? 60;
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) throw new Error('CRAWL_SCOPE_INVALID');
@@ -18,7 +23,8 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
   let count = job.resume?.pageCount || 0, bytes = job.resume?.bytes || 0, depthLimited = false, incomplete = 0, failed = 0, noChange = 0;
   const prior = new Map();
   for (const page of job.resume?.pages || []) prior.set(page.transition?.menuKey || '', page);
-  const pendingPrior = new Set([...prior].filter(([,page]) => page.screenState?.readiness !== 'READY' || page.transition?.outcome !== 'CONFIRMED').map(([key]) => key));
+  const settled = page => ['EXPECTED', 'NO_RESPONSE'].includes(page.transition?.review?.verdict);
+  const pendingPrior = new Set([...prior].filter(([,page]) => (page.screenState?.readiness !== 'READY' || page.transition?.outcome !== 'CONFIRMED') && !settled(page)).map(([key]) => key));
   const uniqueScreens = new Set();
   for (const page of prior.values()) if(page.screenState?.readiness === 'READY' && page.transition?.outcome === 'CONFIRMED')uniqueScreens.add(page.screenState.screenKey);
   const retry=retryPlan(job.retrySelection), recovered=new Set();
@@ -28,34 +34,62 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
   if(retry)for(const target of retry.targets)pendingPrior.add(target.menuKey);
   const languageSetup=languagePolicy(job.resume);
   let collectionLanguage={requested:'ko',browserLocale:languageSetup.browserLocale || 'default',status:'UNCONFIRMED',detected:'unknown',switched:false};
-  let authenticating = job.loginMethod === 'FORM_AUTO';
+  let authenticating = job.loginMethod === 'FORM_AUTO', blockedHost = null, authStatus = 0;
+  // Logout is a product function too: it is clicked once, after every other menu, and ends the run.
+  let logoutItem = null, loggingOut = false;
+  // Menus that did not change the screen are tried again later from another screen before anything is concluded.
+  const recheckLater = [], sources = new Map();
+  // Anomalies for review; pages of anomalies wait (held) so the review can be stored with them.
+  const anomalies = [], held = [], reviews = [];
+  let reviewDone = false, reviewUsage = null, reviewError = null;
   const authPosts = new Set([new URL(options.loginUrl || job.targetUrl).pathname]);
+  // After logging in, collection starts at the page the product shows signed-in users (for example /dashboard),
+  // not at the public entry link used to reach the product.
+  const entryUrl = job.loginMethod !== 'NONE' && options.successUrl && policy.page(options.successUrl) ? options.successUrl : job.targetUrl;
   const redact = value => typeof value === 'string' ? (job.password ? value.replaceAll(job.password, '[REDACTED]') : value)
     : Array.isArray(value) ? value.map(redact) : value && typeof value === 'object'
       ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)])) : value;
+  const sessionExpired = () => { const error = new Error('SESSION_EXPIRED'); if (blockedHost) error.blockedHost = blockedHost; return error; };
   const summary = stopReason => {
     const remaining=[...skipped];
     if(retry)for(const target of retry.targets)if(!recovered.has(target.menuKey)&&!remaining.some(item=>item.menuKey===target.menuKey))remaining.push({...target,stage:'RETRY',reason:'RETRY_PENDING'});
     return { pageCount: count, stopReason, incompleteCount: incomplete, unresolvedCount: pendingPrior.size, navigationFailureCount: failed,
       noChangeCount: noChange, uniqueScreenCount: uniqueScreens.size, skipped:remaining, collectionLanguage,
+      reviews: reviews.slice(0, 50), ...(reviewUsage ? { reviewUsage } : {}), ...(reviewError ? { reviewError } : {}),
       coverageStatus: failed || incomplete || noChange || pendingPrior.size || stopReason !== 'DONE' ? 'INCOMPLETE' : 'COMPLETE' };
   };
+  const used = () => count + held.length;
+  const flush = async () => {
+    for (const page of held.splice(0)) {
+      await onPage({ ...page, pageIndex: count });
+      count++;
+    }
+  };
+  const finish = async stopReason => { await flush(); return summary(stopReason); };
   try {
     await onProgress({stage:'CONNECTING',current:'브라우저 접속 준비',remaining:0});
     const context = await browser.newContext({ viewport: { width: options.viewportWidth, height: options.viewportHeight },
       ...(languageSetup.browserLocale?{locale:languageSetup.browserLocale}:{}),
       ignoreHTTPSErrors: options.ignoreHTTPSErrors === true, serviceWorkers: 'block', acceptDownloads: false,
+      ...(job.loginMethod === 'SSO' ? sessionOptions(job.targetUrl, job.session) : {}),
       ...(job.loginMethod === 'BASIC_AUTH' ? { httpCredentials: { origin: new URL(job.targetUrl).origin, username: options.username, password: job.password } } : {}) });
     await context.route('**/*', async route => {
       try {
         const request = route.request(), url = new URL(request.url());
-        const post = authenticating && request.method() === 'POST' && url.origin === new URL(options.loginUrl || job.targetUrl).origin
-          && (authPosts.has(url.pathname) || /\/(login|signin|sign-in|authenticate|authentication|session|token)(\/|$)/i.test(url.pathname));
-        if (!policy.origins.has(url.origin) || dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !post)) return route.abort('blockedbyclient');
+        const post = authenticating && loginRequest(request, authPosts, policy.origins, policy.related);
+        if (!policy.origins.has(url.origin) && request.isNavigationRequest() && !request.frame().parentFrame() && !count && !blockedHost) blockedHost = url.host;
+        // The product's own API host (api.example.com for app.example.com) serves data; pages stay on the allowed sites.
+        const offSite = !policy.origins.has(url.origin) && (request.isNavigationRequest() || !policy.related(url.href)) && !policy.asset(request);
+        const logoutCall = loggingOut && !offSite && logoutWord.test(url.pathname + ' ' + url.search) && !dangerous.test(url.pathname.replace(logoutWord, ''));
+        if (!logoutCall && (offSite || dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !post))) return route.abort('blockedbyclient');
         return route.continue();
       } catch { return route.abort('blockedbyclient'); }
     });
     const page = await context.newPage();
+    // Redirects are followed by the browser without reaching route(): watch main-frame navigations too.
+    page.on('request', request => {
+      try { if (!count && !blockedHost && request.isNavigationRequest() && request.frame() === page.mainFrame() && !policy.origins.has(new URL(request.url()).origin)) blockedHost = new URL(request.url()).host; } catch {}
+    });
     let navigationFailureCode = null;
     page.on('requestfailed', request => {
       if(request.isNavigationRequest() && request.frame()===page.mainFrame()) {
@@ -67,11 +101,17 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
     page.on('dialog', dialog => {
       // Leaving a terminal/editor may ask whether to navigate away. Dismissing it
       // cancels all subsequent replay attempts; accept only this browser event.
-      void (dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss()).catch(() => {});
+      // The final logout click may ask "로그아웃 하시겠습니까?": accept only then.
+      void (dialog.type() === 'beforeunload' || (loggingOut && dialog.type() === 'confirm') ? dialog.accept() : dialog.dismiss()).catch(() => {});
     });
     context.on('page', popup => { if (popup !== page) void popup.close().catch(() => {}); });
     if (authenticating) {
       await onProgress({stage:'LOGIN',current:'로그인 전 화면 수집·인증 확인',remaining:0});
+      // The login request's answer tells a rejected account (4xx) from a slow or unconfirmed login.
+      page.on('response', response => {
+        try { if (authenticating && loginRequest(response.request(), authPosts, policy.origins, policy.related)) authStatus = response.status(); } catch { /* Ignore. */ }
+      });
+      const loginStarted = Date.now();
       await login(page, job, authPosts, async () => {
         const key=require('node:crypto').createHash('sha256').update('PRE_AUTH:'+normalizedUrl(page.url())).digest('hex');
         if(prior.has(key)||count>=options.maxPages)return;
@@ -84,10 +124,24 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
           links:[],navigation:[],screenState:state,transition:{menuKey:key,menuPath:[],scope:'PRE_AUTH',outcome:'CONFIRMED',steps:[],finalUrl:normalizedUrl(page.url())}}),
           url:normalizedUrl(page.url()),pageIndex:count,screenshot:screenshot.toString('base64')});
         count++;bytes+=screenshot.length;uniqueScreens.add(state.screenKey);
+      }).catch(async error => {
+        if (!['LOGIN_FAILED', 'LOGIN_NOT_CONFIRMED'].includes(error.message)) throw error;
+        let path = '', passwordShown = false;
+        try { path = new URL(page.url()).pathname.slice(0, 200); passwordShown = await signedOut(page, options); } catch { /* Closed page. */ }
+        const failure = new Error(authStatus >= 400 && authStatus < 500 ? 'LOGIN_REJECTED' : error.message);
+        failure.login = { authStatus, outcome: authStatus >= 400 && authStatus < 500 ? 'REJECTED' : !authStatus ? 'NO_LOGIN_RESPONSE' : passwordShown ? 'STILL_LOGIN_PAGE' : 'NOT_CONFIRMED',
+          path, elapsedMs: Date.now() - loginStarted };
+        throw failure;
       });
       authenticating = false;
     }
-    if (page.url() === 'about:blank') await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: seconds * 1000 });
+    if (page.url() === 'about:blank') await page.goto(job.targetUrl, { waitUntil: 'domcontentloaded', timeout: seconds * 1000 })
+      .catch(error => { throw job.loginMethod === 'SSO' && blockedHost ? sessionExpired() : error; });
+    if (job.loginMethod === 'SSO') {
+      // A stored session that no longer works sends the browser to a login page or another site.
+      await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+      if (blockedHost || !policy.origins.has(new URL(page.url()).origin) || await signedOut(page, options)) throw sessionExpired();
+    }
     await onProgress({stage:'LANGUAGE',current:'한국어 우선 설정 확인',remaining:0});
     await waitForScreen(page,policy,Math.min(deadline,Date.now()+seconds*1000));
     collectionLanguage=await preferKorean(page,languageSetup,{timeout:Math.max(1,Math.min(5000,deadline-Date.now()))});
@@ -102,7 +156,97 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
     }, entryStorage);
     const queue = [{ steps: [], via: null, depth: 0 }];
     const visited = new Set(), captured = new Set();
-    while (queue.length && count < options.maxPages && Date.now() < deadline) {
+    let reviewImages = 0;
+    // What the reviewer sees: menu path, where it started and ended, a text excerpt, visible menus and a masked screenshot.
+    const snapshot = async (item) => {
+      const info = { menuPath: item.via?.path || [], recheck: item.recheck || '', sourceUrl: item.sourceUrl || '', sourceMenuPath: item.sourcePath || [],
+        resultUrl: '', menuSelected: false, bodyExcerpt: '', visibleMenus: [], image: '' };
+      try {
+        info.resultUrl = normalizedUrl(page.url());
+        info.bodyExcerpt = String(await page.evaluate(() => document.body?.innerText || '')).replace(/\s+\n/g, '\n').slice(0, 1500);
+        const menu = await navigation(page, policy);
+        info.visibleMenus = [...new Set(menu.map(node => node.path.at(-1)))].slice(0, 60);
+        info.menuSelected = menu.some(node => node.menuKey === item.via?.menuKey && node.selected);
+        if (reviewImages < REVIEW_IMAGES) {
+          const shot = await page.screenshot({ type: 'jpeg', quality: 35, mask: [page.locator('input,textarea,[contenteditable="true"]')], timeout: 8000 });
+          if (shot.length <= 500000) { info.image = shot.toString('base64'); reviewImages++; }
+        }
+      } catch { /* Partial evidence is still reviewed. */ }
+      return redact(info);
+    };
+    const settle = anomaly => {
+      if (anomaly.counter === 'failed') { failed--; const index = skipped.indexOf(anomaly.entry); if (index >= 0) skipped.splice(index, 1); }
+      else if (anomaly.counter === 'incomplete') incomplete--; else noChange--;
+      pendingPrior.delete(anomaly.item.via?.menuKey || '');
+    };
+    const otherSource = item => {
+      const key = navKey(item.via);
+      return [...sources.values()].find(source => source.screenKey !== item.sourceScreenKey && source.actions.has(key));
+    };
+    const fromSource = (source, item) => ({ steps: [...source.steps, source.actions.get(navKey(item.via))], via: item.via, depth: item.depth,
+      sourcePageIndex: source.pageIndex, sourceScreenKey: source.screenKey, sourceUrl: source.url, sourcePath: source.path });
+    // A menu that did not change the screen is clicked again from another screen (or, with none, once more in place).
+    const moveRechecks = () => {
+      for (const item of recheckLater.splice(0)) {
+        const source = otherSource(item);
+        visited.delete(item.via.menuKey);
+        queue.push(source ? { ...fromSource(source, item), recheck: 'OTHER_SCREEN' } : { ...item, recheck: 'SAME_SCREEN' });
+      }
+    };
+    const noteFailure = async (item, entry) => {
+      if (item.reviewRetry) {
+        entry.review = { ...item.review, retryResult: 'STILL_FAILING' };
+        reviews.push({ path: entry.path, kind: item.reviewKind, ...entry.review });
+        return;
+      }
+      if (!item.via || !onReview || reviewDone || anomalies.length >= REVIEW_LIMIT
+        || !['CLICK_TIMEOUT', 'NAVIGATION_NOT_AVAILABLE', 'SOURCE_LOAD_TIMEOUT', 'NAVIGATION_FAILED'].includes(entry.reason)) return;
+      anomalies.push({ id: `a${anomalies.length + 1}`, item, counter: 'failed', entry,
+        payload: { kind: 'NAVIGATION_FAILED', reason: entry.reason, stage: entry.stage, ...await snapshot(item) } });
+    };
+    // One review per run. Claude answers per item; the crawler only executes the fixed instructions.
+    const review = async () => {
+      reviewDone = true;
+      await onProgress(redact({ stage: 'LOADING', current: `스스로 판단하지 못한 ${anomalies.length}건을 Claude가 검토 중`, remaining: queue.length }));
+      let answer = null;
+      try { answer = await onReview({ product: new URL(job.targetUrl).origin, items: anomalies.map(anomaly => ({ id: anomaly.id, ...anomaly.payload })) }); }
+      catch (error) { if (error.status === 409 || error.message === 'CRAWL_LEASE_LOST') throw error; reviewError = 'REVIEW_UNAVAILABLE'; }
+      if (answer?.error) reviewError = String(answer.error).replace(/[^A-Z0-9_]/g, '').slice(0, 60) || 'REVIEW_UNAVAILABLE';
+      if (answer?.usage) reviewUsage = answer.usage;
+      const byId = new Map((Array.isArray(answer?.verdicts) ? answer.verdicts : []).map(verdict => [verdict.id, verdict]));
+      for (const anomaly of anomalies) {
+        const verdict = byId.get(anomaly.id);
+        if (!verdict || !['EXPECTED', 'RETRY', 'NO_RESPONSE', 'UNKNOWN'].includes(verdict.verdict)) continue;
+        let decided = verdict.verdict, reason = String(verdict.reason || ''), wait = Number(verdict.waitSeconds) || 0, other = verdict.fromOtherScreen;
+        // "정상 동작" hides an item from the incomplete list, so it is accepted only when the crawler can check it:
+        // the clicked menu links to the screen being shown. Otherwise a loading item is retried and the rest stay open.
+        if (decided === 'EXPECTED' && !anomaly.provable) {
+          if (anomaly.payload.kind === 'LOAD_TIMEOUT') {
+            decided = 'RETRY'; wait = 10; other = false;
+            reason = `Claude는 정상으로 봤지만 수집기가 확인할 근거가 없어 10초 더 기다려 다시 확인했습니다. (Claude: ${reason})`;
+          } else {
+            decided = 'UNKNOWN';
+            reason = `Claude는 정상 동작으로 봤지만 메뉴가 지금 화면을 가리킨다는 근거가 없어 판단 불가로 남깁니다. (Claude: ${reason})`;
+          }
+        }
+        const note = { by: 'CLAUDE', verdict: decided, reason: reason.slice(0, 400) };
+        if (decided === 'RETRY') {
+          settle(anomaly);
+          if (anomaly.page) held.splice(held.indexOf(anomaly.page), 1);
+          const source = other ? otherSource(anomaly.item) : null;
+          visited.delete(anomaly.item.via.menuKey);
+          queue.push({ ...(source ? fromSource(source, anomaly.item) : anomaly.item), recheck: undefined, reviewRetry: true,
+            reviewKind: anomaly.payload.kind, review: note, extraWait: Math.max(0, Math.min(30, wait)) * 1000 });
+          continue;
+        }
+        if (anomaly.page) anomaly.page.transition = { ...anomaly.page.transition, review: note };
+        if (anomaly.entry) anomaly.entry.review = note;
+        reviews.push({ path: anomaly.item.via?.path || [], kind: anomaly.payload.kind, ...note });
+        if (decided !== 'UNKNOWN') settle(anomaly);
+      }
+    };
+    for (;;) {
+    while (queue.length && used() < options.maxPages && Date.now() < deadline) {
       if (signal?.aborted) throw new Error('CRAWL_LEASE_LOST');
       const item = queue.shift(), visitKey = item.via?.menuKey || 'entry';
       if (visited.has(visitKey)) continue;
@@ -114,7 +258,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
         const initialEnd = Math.min(deadline, Date.now() + seconds * 1000);
         let response;
         for(let attempt=0;attempt<2;attempt++) {
-          try {response=await page.goto(job.targetUrl,{waitUntil:'domcontentloaded',timeout:Math.max(1,initialEnd-Date.now())});break;}
+          try {response=await page.goto(entryUrl,{waitUntil:'domcontentloaded',timeout:Math.max(1,initialEnd-Date.now())});break;}
           catch(error) {
             if(attempt || page.isClosed() || Date.now()>=initialEnd || !/ERR_ABORTED|interrupted by another navigation|context.*destroy/i.test(error.message))throw error;
             await page.waitForLoadState('domcontentloaded',{timeout:Math.max(1,Math.min(3000,initialEnd-Date.now()))}).catch(()=>{});
@@ -141,13 +285,21 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
           await onProgress(redact({stage:'LOADING',current:item.via?.path?.join(' → ') || '시작 화면',remaining:queue.length+1}));
           result = await waitForScreen(page, policy, end);
         }
+        if (item.extraWait) {
+          // Claude asked for a longer wait: the screen may finish loading late.
+          stage = 'WAIT_SCREEN';
+          await page.waitForTimeout(Math.max(0, Math.min(item.extraWait, deadline - Date.now() - 1000)));
+          result = await waitForScreen(page, policy, Math.min(deadline, Date.now() + seconds * 1000));
+        }
       } catch (error) {
         if (signal?.aborted) throw new Error('CRAWL_LEASE_LOST');
         if (!count && !item.via) throw error;
         failed++;
         pendingPrior.add(item.via?.menuKey || '');
-        if (skipped.length < 500) skipped.push({ menuKey: item.via?.menuKey || '', path: item.via?.path || [], stage,
-          reason: error.message === 'CRAWL_LANGUAGE_CHANGED' ? 'CRAWL_LANGUAGE_CHANGED' : error.message === 'SOURCE_LOAD_TIMEOUT' ? 'SOURCE_LOAD_TIMEOUT' : error.message === 'NAVIGATION_NOT_AVAILABLE' ? 'NAVIGATION_NOT_AVAILABLE' : error.message.match(/net::(ERR_[A-Z_]+)/)?.[1] || (page.isClosed()?'BROWSER_PAGE_CLOSED':error.name === 'TimeoutError' ? 'CLICK_TIMEOUT' : 'NAVIGATION_FAILED') });
+        const entry = { menuKey: item.via?.menuKey || '', path: item.via?.path || [], stage,
+          reason: error.message === 'CRAWL_LANGUAGE_CHANGED' ? 'CRAWL_LANGUAGE_CHANGED' : error.message === 'SOURCE_LOAD_TIMEOUT' ? 'SOURCE_LOAD_TIMEOUT' : error.message === 'NAVIGATION_NOT_AVAILABLE' ? 'NAVIGATION_NOT_AVAILABLE' : error.message.match(/net::(ERR_[A-Z_]+)/)?.[1] || (page.isClosed()?'BROWSER_PAGE_CLOSED':error.name === 'TimeoutError' ? 'CLICK_TIMEOUT' : 'NAVIGATION_FAILED') };
+        if (skipped.length < 500) skipped.push(entry);
+        await noteFailure(item, entry);
         continue;
       }
       // Chromium may replace a failed navigation with chrome-error://chromewebdata/.
@@ -160,7 +312,8 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
         continue;
       }
       const current = normalizedUrl(rawUrl);
-      if (job.loginMethod === 'FORM_AUTO' && await visible(page.locator(options.passwordSelector || 'input[type="password"]'))) throw new Error('LOGIN_FAILED');
+      if (!item.final && ['FORM_AUTO', 'SSO'].includes(job.loginMethod) && await signedOut(page, options))
+        throw job.loginMethod === 'SSO' ? sessionExpired() : new Error('LOGIN_SESSION_LOST');
       let capturedLanguage;
       try {
         capturedLanguage=await page.evaluate(inspectLanguage);
@@ -188,10 +341,11 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
       // Observe again so expanded navigation and captured evidence describe the same state.
       result.frames = await observe(page, policy);
       const state = screenState(result), captureKey = visitKey + ':' + state.screenKey;
-      if (captured.has(captureKey)) continue;
+      if (captured.has(captureKey) && !item.recheck && !item.reviewRetry) continue;
       const menu = await navigation(page, policy);
       const confirmed = !item.via || state.screenKey !== item.sourceScreenKey || menu.some(node => node.menuKey === item.via.menuKey && node.selected);
       const outcome = state.readiness !== 'READY' ? 'LOAD_TIMEOUT' : confirmed ? 'CONFIRMED' : 'NO_STATE_CHANGE';
+      if (outcome === 'NO_STATE_CHANGE' && !item.recheck && !item.reviewRetry && !item.final) { recheckLater.push(item); continue; }
       const previous=prior.get(item.via?.menuKey || '');
       const shouldCapture=!retry||retry.captures(item.via);
       const retained=!shouldCapture||(!retry&&previous?.screenState?.readiness==='READY'&&previous?.transition?.outcome==='CONFIRMED'&&previous?.screenState?.screenKey===state.screenKey);
@@ -210,6 +364,10 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
           sourcePageIndex: item.sourcePageIndex ?? -1, sourceScreenKey: item.sourceScreenKey || '', finalUrl: current, outcome,
           collectionLanguage:{...collectionLanguage,detected:capturedLanguage.detected,status:capturedLanguage.detected==='unknown'?'UNCONFIRMED':collectionLanguage.status},
           steps: item.steps.map(step => ({ menuKey: step.menuKey, label: step.label, frameUrl: step.frameUrl })) } };
+      const settledNow = state.readiness === 'READY' && confirmed;
+      if (item.review) evidence.transition.review = { ...item.review, retryResult: settledNow ? 'RESOLVED' : 'STILL_FAILING' };
+      const anomalyKind = !item.reviewRetry && !item.final && item.via && onReview && !reviewDone && anomalies.length < REVIEW_LIMIT
+        ? (outcome === 'LOAD_TIMEOUT' ? 'LOAD_TIMEOUT' : outcome === 'NO_STATE_CHANGE' ? 'NO_STATE_CHANGE' : null) : null;
       let sourcePageIndex = previous?.pageIndex;
       if(!retained){
       await onProgress(redact({stage:'CAPTURING',current:item.via?.path?.join(' → ') || '시작 화면',remaining:queue.length}));
@@ -225,30 +383,65 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, browser
         continue;
       }
       if (screenshot.length > 2 * 1024 * 1024) throw new Error('CAPTURE_TOO_LARGE');
-      if (bytes + screenshot.length > 64 * 1024 * 1024) return summary('STORAGE_LIMIT');
-      await onPage({ ...redact(evidence), url: current, pageIndex: count, screenshot: screenshot.toString('base64') });
-      sourcePageIndex = count++;
+      if (bytes + screenshot.length > 64 * 1024 * 1024) return await finish('STORAGE_LIMIT');
+      const pagePayload = { ...redact(evidence), url: current, screenshot: screenshot.toString('base64') };
+      if (anomalyKind) {
+        // Held until the review so the verdict is stored with the page.
+        held.push(pagePayload);
+        // Proof for "정상 동작": the clicked menu itself links to the screen being shown.
+        const provable = anomalyKind === 'NO_STATE_CHANGE' && menu.some(node => node.menuKey === item.via.menuKey && node.url && node.url === current);
+        anomalies.push({ id: `a${anomalies.length + 1}`, item, provable, counter: anomalyKind === 'LOAD_TIMEOUT' ? 'incomplete' : 'noChange', page: pagePayload,
+          payload: { kind: anomalyKind, reason: outcome, stage: 'WAIT_SCREEN', ...await snapshot(item) } });
+      } else {
+        await onPage({ ...pagePayload, pageIndex: count });
+        sourcePageIndex = count++;
+      }
       bytes += screenshot.length;
       }
       captured.add(captureKey);
       if(shouldCapture&&state.readiness==='READY'&&confirmed)recovered.add(item.via?.menuKey||'');
+      if (item.reviewRetry) reviews.push({ path: item.via?.path || [], kind: item.reviewKind, ...item.review, retryResult: settledNow ? 'RESOLVED' : 'STILL_FAILING' });
+      if (item.recheck && settledNow) reviews.push({ path: item.via?.path || [], kind: 'NO_STATE_CHANGE', by: 'RECHECK', verdict: 'EXPECTED', retryResult: 'RESOLVED',
+        reason: item.recheck === 'OTHER_SCREEN' ? `다른 화면(${(item.sourcePath || []).join(' → ') || '시작 화면'})에서 누르니 이 화면으로 이동했습니다. 처음에는 이미 이 화면에 있어서 바뀌지 않았습니다.` : '같은 자리에서 다시 누르니 화면이 바뀌었습니다.' });
+      // The logout click ends the run: the session is gone.
+      if (item.final) { queue.length = 0; continue; }
       if (state.readiness !== 'READY') { incomplete++; continue; }
       if (!confirmed) { noChange++; continue; }
       if(shouldCapture)uniqueScreens.add(state.screenKey);
+      if (sources.size < 300 && !sources.has(state.screenKey)) sources.set(state.screenKey, { steps: item.steps, screenKey: state.screenKey, pageIndex: sourcePageIndex,
+        url: current, path: item.via?.path || [], actions: new Map(menu.filter(node => node.kind !== 'GROUP' && node.canExplore !== false).map(node => [navKey(node), node._action])) });
       const candidates = menu.filter(node => node.kind !== 'GROUP' && node.canExplore !== false && !visited.has(node.menuKey)&&(!retry||retry.visits(node)));
       if (item.depth < options.maxDepth) {
-        for (const node of candidates) if (queue.length < 5000) queue.push({ steps: [...item.steps, node._action], via: node,
-          depth: item.depth + 1, sourcePageIndex, sourceScreenKey: state.screenKey });
+        for (const node of candidates) {
+          const next = { steps: [...item.steps, node._action], via: node, depth: item.depth + 1, sourcePageIndex, sourceScreenKey: state.screenKey,
+            sourceUrl: current, sourcePath: item.via?.path || [] };
+          if (node.logout) { logoutItem ||= { ...next, final: true }; continue; }
+          if (queue.length < 5000) queue.push(next);
+        }
       } else if (candidates.length) depthLimited = true;
     }
+    if (signal?.aborted) throw new Error('CRAWL_LEASE_LOST');
+    if (Date.now() >= deadline || used() >= options.maxPages) break;
+    if (recheckLater.length) { moveRechecks(); continue; }
+    if (!reviewDone && anomalies.length && onReview && deadline - Date.now() > 60000) { await review(); await flush(); if (queue.length) continue; }
+    if (logoutItem && !loggingOut && !retry) { loggingOut = true; queue.push(logoutItem); continue; }
+    break;
+    }
+    await flush();
     if(retry&&!queue.length&&!depthLimited&&Date.now()<deadline&&count<options.maxPages)for(const target of retry.targets)if(!recovered.has(target.menuKey)&&!skipped.some(item=>item.menuKey===target.menuKey)){
       failed++;pendingPrior.add(target.menuKey);skipped.push({...target,stage:'RETRY',reason:'NAVIGATION_NOT_AVAILABLE'});
     }
-    return summary(Date.now() >= deadline ? 'TIME_LIMIT' : count >= options.maxPages ? 'PAGE_LIMIT' : depthLimited ? 'DEPTH_LIMIT' : 'DONE');
+    return await finish(Date.now() >= deadline ? 'TIME_LIMIT' : count >= options.maxPages ? 'PAGE_LIMIT' : depthLimited ? 'DEPTH_LIMIT' : 'DONE');
   } catch (error) {
     if (signal?.aborted) throw new Error('CRAWL_LEASE_LOST');
-    if (Date.now() >= deadline && count) return summary('TIME_LIMIT');
+    if (Date.now() >= deadline && used()) return await finish('TIME_LIMIT');
+    if (error.blockedHost) throw error;
     if (/CERT_|certificate/i.test(error.message)) throw new Error('CERTIFICATE_ERROR');
+    if (blockedHost && !count) {
+      // The product sent the browser to another site (external SSO, hosting login): name it.
+      const scoped = new Error(/net::|ECONN|ENOTFOUND|Timeout/i.test(error.message) ? 'CONNECTION_SCOPE_BLOCKED' : error.message);
+      scoped.blockedHost = blockedHost; throw scoped;
+    }
     if (/net::|ECONN|ENOTFOUND|Timeout/i.test(error.message)) throw new Error('TARGET_UNREACHABLE');
     throw error;
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); await browser.close().catch(() => {}); }

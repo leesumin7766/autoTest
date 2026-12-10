@@ -93,6 +93,7 @@ const steps = {
         'java -Xmx384m -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain test --continue --no-daemon -q --console=plain > /work/gradle.log 2>&1',
         'echo "gradle exit $?"',
         'tail -5 /work/gradle.log',
+        "grep -m3 -E 'Compilation failed|compileJava|compileTestJava' /work/gradle.log || true",
         'for d in /work/*/build/test-results/test; do m=$(basename $(dirname $(dirname $(dirname $d)))); mkdir -p /src/$m/build/test-results/test && cp -r $d/. /src/$m/build/test-results/test/; done',
       ].join('\n')
       // Gradle 의존성은 볼륨에 보관해 두 번째부터 내려받지 않는다. 처음 한 번은 인터넷이 필요하다(내부 네트워크와 별도로 bridge 연결)
@@ -106,6 +107,8 @@ const steps = {
         run('docker', ['network', 'connect', TEST_NET, G])
         const gradle = run('docker', ['start', '-a', G])
         if (!/gradle exit \d+/.test(gradle.out)) return { ok: false, detail: `Gradle 실행 실패: ${gradle.out.slice(-500)}` }
+        // 컴파일 실패 모듈은 결과 XML 이 없어 집계에서 조용히 빠진다. 통과로 보이지 않게 따로 실패 처리한다
+        if (/Compilation failed|compileJava|compileTestJava/.test(gradle.out)) return { ok: false, detail: `컴파일 실패: ${gradle.out.slice(-500)}` }
       } finally { run('docker', ['rm', '-f', G]) }
     } finally {
       run('docker', ['rm', '-f', DB_NAME])
@@ -152,7 +155,7 @@ const steps = {
     // 매뉴얼 검토 서비스는 manual-review 프로필일 때만 구성·빌드한다(메모리가 작은 PC 에서는 끔). 없으면 건너뛴다
     const services = run('docker', ['compose', 'config', '--services']).out.split(/\s+/)
     if (!services.includes('manual-review-service')) return { ok: true, detail: '건너뜀 — manual-review 프로필이 꺼져 있음(COMPOSE_PROFILES=manual-review 로 켜면 실행)' }
-    return pytestIn('manual-review-service', 'python -m pytest -q -p no:cacheprovider test_api.py', 'manual-review-service')
+    return pytestIn('manual-review-service', 'python -m pytest -q -p no:cacheprovider test_api.py test_claude_client.py test_defect_review.py test_review.py', 'manual-review-service')
   },
 
   hub() {

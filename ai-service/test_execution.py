@@ -97,6 +97,9 @@ INSTRUCTIONS += '''\nexecutionProgress.testActionPerformed is computed by the ex
 Never click the current screen's menu again. If a previous action is rejected, choose another relevant action or NEEDS_INPUT; never repeat it.'''
 INSTRUCTIONS += '''\ncases[0].userContext (when present) is test data written by the human tester for this TC: input values, target records, expected data, account roles. Treat it as provided test data exactly like inputs: use its values when filling fields, choosing records and writing expected values. It is NOT an observation and NOT proof that anything happened. It never replaces expectedResult requirements. If userContext lacks a value the TC needs, use NEEDS_INPUT instead of inventing one.'''
 
+INSTRUCTIONS += '''
+cases[0].executionPlan.testPlan (when present) is a test plan written before execution from this product's collected screen: steps name the real controls, check says what to observe. Follow its steps when they fit the current observation; it is guidance, NOT an observation and NOT proof. If a step's control is absent, do not invent one: observe and FINISH so the judge can decide. Never go beyond allowMutation because a step says so.'''
+
 async def plan_with_qwen(payload):
     # Separate from the generation provider. EXECUTION_PLANNER_PROVIDER selects Ollama (default) or Claude;
     # there is no automatic fallback between them.
@@ -209,7 +212,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
             response = await client.post(crawler + '/api/v1/tc-browser/open', json={'targetUrl': request.targetUrl, 'setup': request.setup, 'password': request.password, 'allowMutation':False if prepared_read else request.allowMutation,'initialEntry':request.initialEntry,'testRuleId':request.cases[0].get('ruleId'),**({'runId':request.runId,'attempt':request.attempt} if check_active else {})})
             if response.status_code == 422:
                 code = response.json().get('code', '')
-                if code in {'EXECUTION_SCREEN_NOT_READY','EXECUTION_TLS_UNTRUSTED', 'EXECUTION_LOGIN_UNSUPPORTED', 'EXECUTION_PASSWORD_REQUIRED', 'EXECUTION_TARGET_UNREACHABLE', 'EXECUTION_OPEN_FAILED','EXECUTION_AUTH_START_NOT_CONFIRMED'}:
+                if code in {'EXECUTION_SCREEN_NOT_READY','EXECUTION_TLS_UNTRUSTED', 'EXECUTION_LOGIN_UNSUPPORTED', 'EXECUTION_PASSWORD_REQUIRED', 'EXECUTION_TARGET_UNREACHABLE', 'EXECUTION_OPEN_FAILED','EXECUTION_AUTH_START_NOT_CONFIRMED','EXECUTION_SESSION_EXPIRED'}:
                     raise RuntimeError(code)
             response.raise_for_status(); opened = response.json(); session = opened['sessionId']; observation = opened['observation']
             if request.initialEntry and not observation.get('entryState',{}).get('initialScreenReady',observation.get('entryState',{}).get('atInitialUrl')):

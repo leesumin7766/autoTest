@@ -44,6 +44,7 @@ class PlaywrightSetupIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired PlaywrightCredentialCipher cipher;
     @Autowired RemoteCrawlService remote;
+    @Autowired PlaywrightSetupService setups;
     @org.springframework.test.context.bean.override.mockito.MockitoBean LocalCrawlDispatcher dispatcher;
     @Autowired jakarta.persistence.EntityManager entityManager;
     UUID id;
@@ -116,6 +117,21 @@ class PlaywrightSetupIntegrationTest {
                 .andExpect(jsonPath("$.setup.password").doesNotExist())
                 .andExpect(jsonPath("$.setup.passwordConfigured").value(true));
         mvc.perform(get(endpoint).header("X-Member-Id", "8102")).andExpect(status().isForbidden());
+    }
+
+    /** 문서가 바뀌어 다시 사전 검증을 마치면 로그인 설정은 그대로 쓰고, stale 로 보지 않으며 화면 수집도 막지 않는다 */
+    @Test void documentChangeKeepsLoginSettingsNotStaleAndDoesNotBlockCrawlStart() throws Exception {
+        saveCrawlSetup();
+        jdbc.update("UPDATE submission_files SET extracted_text=? WHERE submission_id=? AND role='MANUAL'", "changed manual text", id);
+        String changed = DocumentDigest.of(persistence.findDocumentsBySubmissionId(SubmissionId.of(id)));
+        // 새 문서에 대한 사전 검증이 끝난 상태를 만든다(판정 본문은 그대로, 검증 지문만 새 문서 것)
+        jdbc.update("UPDATE submission_ai_deliveries SET verified_document_digest=? WHERE submission_id=?", changed, id);
+        mvc.perform(get(endpoint).header("X-Member-Id", "8101")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.setup.stale").value(false));
+        assertFalse(setups.get(id, 8101).stale());
+        onlineAgent();
+        var started = remote.start(id, 8101, null); // one online agent is selected automatically
+        assertEquals("QUEUED", started.path("job").path("status").asText());
     }
 
     @Test void accountOrLoginOriginChangeRequiresNewPasswordAndSwitchToNoLoginDeletesIt() throws Exception {
@@ -315,6 +331,64 @@ class PlaywrightSetupIntegrationTest {
         var again=assertThrows(RuntimeException.class,()->remote.start(id,8101,null,"LOCAL","CRAWL",null));
         assertFalse(again.getMessage()!=null&&again.getMessage().contains("기존 작업"));
     }
+    ObjectNode sessionRequest(String secret) {
+        ObjectNode body = request(); body.put("loginMethod", "SSO"); body.put("password", secret);
+        body.put("targetUrl", "https://test.example/?_vercel_share=abc123");
+        ((ObjectNode) body.get("automation")).put("username", "").put("loginUrl", "");
+        return body;
+    }
+
+    @Test void sessionLoginStoresNormalizedHeadersAndSendsThemOnlyToSessionCapableAgents() throws Exception {
+        save(sessionRequest("{\"headers\":{\"x-vercel-protection-bypass\":\"bypass-secret\",\"Host\":\"evil\"}}"));
+        String stored=cipher.decrypt(id,jdbc.queryForObject("SELECT password_ciphertext FROM playwright_crawl_setups WHERE submission_id=?",String.class,id));
+        assertFalse(stored.contains("evil"));
+        assertTrue(stored.contains("bypass-secret"));
+        var agent=onlineAgent();
+        var saved=sessionRequest(""); saved.remove("password");
+        var draft=mapper.treeToValue(saved,PlaywrightSetupService.SetupRequest.class); // empty secret: the saved session is used
+        remote.start(id,8101,agent.agent().agentId(),"REMOTE","LOGIN",draft);
+        // An agent without crawl-session-v1 cannot run it.
+        assertTrue(channel(agent,"claim",mapper.createObjectNode(),200).isEmpty());
+        assertEquals("AGENT_UPDATE_REQUIRED",jdbc.queryForObject("SELECT error_code FROM playwright_crawl_jobs WHERE submission_id=? AND purpose='LOGIN'",String.class,id));
+        remote.start(id,8101,agent.agent().agentId(),"REMOTE","LOGIN",draft);
+        var claim=mapper.createObjectNode(); claim.putArray("capabilities").add("crawl-session-v1");
+        var payload=channel(agent,"claim",claim,200);
+        assertEquals("bypass-secret",payload.path("session").path("headers").path("x-vercel-protection-bypass").asText());
+        assertFalse(payload.has("password"));
+        assertEquals("https://test.example/?_vercel_share=abc123",payload.path("targetUrl").asText());
+        var failed=mapper.createObjectNode().put("event","failed").put("jobId",payload.path("jobId").asText()).put("claimToken",payload.path("claimToken").asText())
+                .put("errorCode","SESSION_EXPIRED").put("blockedHost","vercel.com");
+        channel(agent,"event",failed,200);
+        var row=jdbc.queryForMap("SELECT error_code,check_result::text AS result FROM playwright_crawl_jobs WHERE job_id=?::uuid",payload.path("jobId").asText());
+        assertEquals("SESSION_EXPIRED",row.get("error_code"));
+        assertTrue(String.valueOf(row.get("result")).contains("vercel.com"));
+    }
+
+    @Test void interactiveCaptureRunsOnlyOnRemotePcAndStoresTheCapturedSession() throws Exception {
+        var draft=mapper.treeToValue(sessionRequest("{\"capture\":true}"),PlaywrightSetupService.SetupRequest.class);
+        var local=assertThrows(com.autotest.test_management_service.application.productdescription.ProductDescriptionException.class,
+                ()->remote.start(id,8101,null,"LOCAL","LOGIN",draft));
+        assertEquals("SESSION_CAPTURE_REMOTE_ONLY",local.code());
+        var agent=onlineAgent();
+        remote.start(id,8101,agent.agent().agentId(),"REMOTE","LOGIN",draft);
+        var claim=mapper.createObjectNode(); claim.putArray("capabilities").add("crawl-session-v1");
+        var payload=channel(agent,"claim",claim,200);
+        assertTrue(payload.path("captureSession").asBoolean());
+        assertFalse(payload.has("session")); assertFalse(payload.has("password"));
+        var done=mapper.createObjectNode().put("event","complete").put("jobId",payload.path("jobId").asText()).put("claimToken",payload.path("claimToken").asText());
+        var result=done.putObject("result").put("httpStatus",200).put("loginVerified",true).put("elapsedMs",200000);
+        result.putObject("session").putArray("cookies").addObject().put("name","sid").put("value","captured-cookie").put("domain","test.example");
+        channel(agent,"event",done,200);
+        var check=remote.status(id,8101).path("checks").path("LOGIN");
+        assertEquals("COMPLETED",check.path("status").asText());
+        assertTrue(check.path("result").path("sessionCaptured").asBoolean());
+        assertFalse(remote.status(id,8101).toString().contains("captured-cookie"));
+        // Saving the session-login setup without typing anything attaches the captured session.
+        var body=sessionRequest(""); body.remove("password");
+        save(body);
+        String stored=cipher.decrypt(id,jdbc.queryForObject("SELECT password_ciphertext FROM playwright_crawl_setups WHERE submission_id=?",String.class,id));
+        assertTrue(stored.contains("captured-cookie"));
+    }
     @Test void connectionCheckNeedsOnlyUrlAndUsesLocalRunnerWithoutRegisteringAgent() throws Exception {
         var draft=new PlaywrightSetupService.SetupRequest("https://test.example/login","NONE","","","","",true);
         var status=remote.start(id,8101,null,"LOCAL","CONNECTION",draft);
@@ -336,6 +410,84 @@ class PlaywrightSetupIntegrationTest {
         assertEquals("COMPLETED",completed.path("status").asText());
         assertEquals(401,completed.path("result").path("httpStatus").asInt());
         assertTrue(remote.status(id,8101).path("pages").isEmpty());
+    }
+    @Test void checkTraceIsStoredCleanAndReadSeparately() throws Exception {
+        var draft=new PlaywrightSetupService.SetupRequest("https://test.example/login","NONE","","","","",true);
+        var check=remote.start(id,8101,null,"LOCAL","CONNECTION",draft).path("checks").path("CONNECTION");
+        var payload=org.mockito.ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+        org.mockito.Mockito.verify(dispatcher).dispatch(payload.capture(),org.mockito.ArgumentMatchers.any());
+        String jpeg=java.util.Base64.getEncoder().encodeToString(new byte[]{(byte)0xff,(byte)0xd8,(byte)0xff,(byte)0xe0,1,2,3});
+        var event=mapper.createObjectNode().put("event","heartbeat").put("jobId",check.path("jobId").asText()).put("claimToken",payload.getValue().path("claimToken").asText());
+        var trace=event.putObject("trace");
+        trace.putArray("steps").addObject().put("label","접속 결과 화면").put("url","https://user:pw@test.example/app?_vercel_share=secret#x").put("shot",jpeg);
+        ((com.fasterxml.jackson.databind.node.ArrayNode)trace.path("steps")).addObject().put("label","가짜 그림").put("shot","PHN2Zz4=");
+        trace.putArray("blocked").addObject().put("url","https://api.other.example/v1/auth?token=1").put("method","POST").put("reason","OTHER_SITE_REQUEST");
+        trace.putArray("checks").addObject().put("rule","서버 응답").put("ok",true).put("detail","HTTP 200");
+        mvc.perform(post("/api/internal/playwright-crawls/events").header("X-Internal-Token","local-check-test")
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(event))).andExpect(status().isOk());
+        var running=mvc.perform(get("/api/submissions/"+id+"/playwright-crawls/"+check.path("jobId").asText()+"/trace").header("X-Member-Id",8101))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        var stored=mapper.readTree(running).path("trace");
+        assertEquals("https://test.example/app",stored.path("steps").get(0).path("url").asText());
+        assertEquals(jpeg,stored.path("steps").get(0).path("shot").asText());
+        assertFalse(stored.path("steps").get(1).has("shot"),"only JPEG screenshots are kept");
+        assertEquals("https://api.other.example/v1/auth",stored.path("blocked").get(0).path("url").asText());
+        assertFalse(running.contains("secret"));
+        var list=remote.status(id,8101).path("checks").path("CONNECTION");
+        assertTrue(list.path("hasTrace").asBoolean());
+        assertFalse(list.toString().contains(jpeg),"the polled status never carries screenshots");
+        mvc.perform(get("/api/submissions/"+id+"/playwright-crawls/"+check.path("jobId").asText()+"/trace").header("X-Member-Id",9999)).andExpect(status().is4xxClientError());
+    }
+    @Test void crawlReviewIsRelayedAndOnlyCleanVerdictsAndLoginEvidenceAreStored() throws Exception {
+        UUID job=UUID.randomUUID(), token=UUID.randomUUID();
+        String digest=jdbc.queryForObject("SELECT verified_document_digest FROM submission_ai_deliveries WHERE submission_id=?",String.class,id);
+        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,page_count,execution_mode,purpose,claim_token,lease_expires_at) VALUES (?,?,8101,'RUNNING',?::jsonb,?,0,'LOCAL','CRAWL',?,now()+interval '1 minute')",
+                job,id,"{\"targetUrl\":\"https://test.example/\",\"automation\":{\"maxPages\":10,\"allowedOrigins\":[],\"excludePaths\":[],\"includePaths\":[]}}",digest,token);
+        java.util.function.Function<com.fasterxml.jackson.databind.node.ObjectNode,com.fasterxml.jackson.databind.JsonNode> send=event->{
+            try{return mapper.readTree(mvc.perform(post("/api/internal/playwright-crawls/events").header("X-Internal-Token","local-check-test")
+                    .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(event.put("jobId",job.toString()).put("claimToken",token.toString()))))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));}
+            catch(Exception failure){throw new IllegalStateException(failure);}
+        };
+        var ask=mapper.createObjectNode().put("event","review").put("product","https://test.example");
+        ask.putArray("items").addObject().put("id","a1").put("kind","NO_STATE_CHANGE");
+        var started=send.apply(ask);
+        com.fasterxml.jackson.databind.JsonNode answer=started;
+        if(started.path("reviewing").asBoolean()){
+            for(int i=0;i<100&&!answer.path("done").asBoolean();i++){Thread.sleep(100);answer=send.apply(mapper.createObjectNode().put("event","review-result"));}
+            assertTrue(answer.path("done").asBoolean(),"the review always ends (verdicts or an error code)");
+        }
+        assertTrue(answer.has("error")||answer.has("verdicts"));
+        String jpeg=java.util.Base64.getEncoder().encodeToString(new byte[]{(byte)0xff,(byte)0xd8,(byte)0xff,(byte)0xe0,1,2,3});
+        var page=mapper.createObjectNode().put("event","page").put("pageIndex",0).put("url","https://test.example/a").put("title","A").put("bodyText","a").put("screenshot",jpeg);
+        page.putArray("elements");page.putArray("links");
+        page.putObject("screenState").put("screenKey","e".repeat(64)).put("readiness","READY");
+        page.putObject("transition").put("outcome","NO_STATE_CHANGE").put("menuKey","f".repeat(64)).putObject("review").put("by","CLAUDE").put("verdict","EXPECTED").put("reason","현재 화면 메뉴").put("extra","x");
+        send.apply(page);
+        var stored=mapper.readTree(jdbc.queryForObject("SELECT nav_transition::text FROM playwright_crawl_pages WHERE job_id=?",String.class,job)).path("review");
+        assertEquals("EXPECTED",stored.path("verdict").asText());
+        assertFalse(stored.has("extra"),"only the known review fields are kept");
+        var done=mapper.createObjectNode().put("event","complete").put("stopReason","DONE");
+        var result=done.putObject("result");
+        var list=result.putArray("reviews");
+        list.addObject().put("by","CLAUDE").put("verdict","NO_RESPONSE").put("kind","NO_STATE_CHANGE").put("reason","r".repeat(900)).putArray("path").add("메뉴").add("고장");
+        list.addObject().put("by","SOMEONE").put("verdict","EXPECTED").put("kind","NO_STATE_CHANGE").put("reason","x").putArray("path");
+        result.putObject("reviewUsage").put("input",1200).put("output",80);
+        result.put("reviewError","not a code");
+        send.apply(done);
+        var summary=mapper.readTree(jdbc.queryForObject("SELECT crawl_result::text FROM playwright_crawl_jobs WHERE job_id=?",String.class,job));
+        assertEquals(1,summary.path("reviews").size());
+        assertEquals(400,summary.path("reviews").get(0).path("reason").asText().length());
+        assertEquals(1200,summary.path("reviewUsage").path("input").asInt());
+        assertFalse(summary.has("reviewError"));
+        UUID failed=UUID.randomUUID();
+        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,page_count,execution_mode,purpose,claim_token,lease_expires_at) VALUES (?,?,8101,'RUNNING','{}'::jsonb,?,0,'LOCAL','CRAWL',?,now()+interval '1 minute')",failed,id,digest,token);
+        var failure=mapper.createObjectNode().put("event","failed").put("errorCode","LOGIN_REJECTED").put("jobId",failed.toString()).put("claimToken",token.toString());
+        failure.putObject("login").put("outcome","REJECTED").put("authStatus",422).put("elapsedMs",3100).put("path","/login?next=secret");
+        mvc.perform(post("/api/internal/playwright-crawls/events").header("X-Internal-Token","local-check-test").contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(failure))).andExpect(status().isOk());
+        var login=mapper.readTree(jdbc.queryForObject("SELECT check_result::text FROM playwright_crawl_jobs WHERE job_id=?",String.class,failed)).path("login");
+        assertEquals(422,login.path("authStatus").asInt());
+        assertFalse(login.has("path"),"a path with a query is dropped");
     }
     @Test void remoteLoginProbeAcceptsDraftWithoutSavingAndRequiresLoginProof() throws Exception {
         var agent=onlineAgent();

@@ -1,4 +1,15 @@
 /* Postman-inspired workspace. Existing panels keep their APIs and behavior. */
+.api-directory { width: min(720px, calc(100% - 28px)); max-height: 85vh; padding: 24px; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
+.api-directory::backdrop { background: rgb(17 24 39 / 35%); }
+.api-directory header { display: flex; justify-content: space-between; align-items: center; }
+.api-directory h2 { margin: 0; }
+.api-directory p { line-height: 1.6; }
+.api-table-scroll { overflow-x: auto; }
+.api-directory table { width: 100%; border-collapse: collapse; text-align: left; }
+.api-directory caption { padding: 16px 0 8px; text-align: left; color: var(--muted); }
+.api-directory th, .api-directory td { padding: 10px 8px; border-bottom: 1px solid var(--line); }
+.api-directory th { background: #f9fafb; }
+.api-directory code { overflow-wrap: anywhere; }
 .workspace { width: 100%; margin: 0; }
 .workspace [hidden], .ui-tabs-content[data-state="inactive"] { display: none !important; }
 .workspace .topbar { height: 52px; padding: 0 24px; background: #f9fafb; }
@@ -268,6 +279,36 @@
 .manual-review-candidates blockquote { margin: 12px 0; padding: 12px; background: #f9fafb; white-space: pre-wrap; overflow-wrap: anywhere; border-left: 3px solid #ff6c37; }
 .manual-review-results p, .manual-review-results a { overflow-wrap: anywhere; }
 .manual-review-warning { color: #92400e; background: #fffbeb; padding: 12px; border-radius: 4px; }
+.manual-review-readiness ul, .manual-review-chips { margin: 0; padding: 0; list-style: none; }
+.manual-review-readiness li { margin: 6px 0; }
+.manual-review-checks { display: grid; gap: 10px; min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
+.manual-review-check { display: flex; gap: 10px; align-items: flex-start; }
+.manual-review-check > span { display: grid; gap: 2px; min-width: 0; }
+.manual-review-check input:disabled + span { opacity: 0.55; }
+.manual-review-chips-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.manual-review-criterion, .manual-review-source { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #f3f4f6; }
+.manual-review-previous { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #fef3c7; color: #92400e; }
+.manual-review-previous small { opacity: 0.8; }
+.manual-review-source { background: #eef2ff; }
+.manual-review-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.manual-review-chips li { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; overflow-wrap: anywhere; }
+.manual-review-fixed { font-size: 13px; color: #374151; margin: 12px 0 8px; }
+.manual-review-evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.manual-review-evidence section { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
+.manual-review-evidence h5 { margin: 0 0 6px; }
+.manual-review-evidence ul { margin: 0; padding-left: 18px; }
+.manual-review-evidence blockquote { margin: 6px 0; padding: 8px; background: #f9fafb; white-space: pre-wrap; overflow-wrap: anywhere; }
+.manual-review-note { font-size: 13px; color: #4b5563; margin: 4px 0; }
+.manual-review-decided, .manual-review-decision-form { display: grid; gap: 8px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+.manual-review-decision-form legend { font-weight: 600; }
+.manual-review-row { display: flex; gap: 8px; align-items: center; }
+.manual-review-row input { flex: 1 1 auto; min-width: 0; padding: 6px; font: inherit; }
+.manual-review-field { display: grid; gap: 6px; }
+.manual-review-field select, .manual-review-field textarea { min-width: 0; max-width: 100%; padding: 6px; font: inherit; }
+.manual-review-filters { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
+.manual-review-mock { font-weight: 600; color: #b91c1c; }
+.manual-review-unverified { margin-top: 18px; }
+@media (max-width: 900px) { .manual-review-evidence { grid-template-columns: 1fr; } }
 @media (max-width: 700px) { .manual-review-scopes { grid-template-columns: 1fr; } .manual-review-target { align-items: flex-start; flex-direction: column; } }
 
 /* 2026-11-08 TC 수행 방식(자동·수동·제외) */
@@ -279,3 +320,26 @@
 
 .tc-context-form { display: grid; gap: 8px; }
 .tc-context-form textarea { width: 100%; }
+
+.workspace .bulk-drop { display: flex; align-items: center; gap: 14px; margin: 0 0 14px; padding: 12px 16px; border: 1px dashed var(--line); border-radius: 4px; background: #fafbfa; color: #6b7280; font-size: 12px; }
+.workspace .bulk-drop.is-dragging { border-color: var(--green); background: #fff4ee; }
+.workspace .bulk-drop p { margin: 0; line-height: 1.6; }
+.workspace .bulk-picker { flex: none; }
+.workspace .unresolved-list { margin: 0 0 14px; padding: 12px 16px; border: 1px solid #e8d9a8; border-radius: 4px; background: #fffdf5; font-size: 12px; }
+.workspace .unresolved-list h3 { margin: 0 0 6px; font-size: 13px; }
+.workspace .unresolved-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 5px 0; }
+.workspace .unresolved-reason { color: #6b7280; }
+
+/* 01 자료 등록: 참고 자료 안내 한 줄 */
+.reference-role-note { margin: 12px 0 0; color: #4b5563; font-size: 13px; }
+
+/* 06 검토 대상·참고 자료 */
+.manual-review-target-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.manual-review-target-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.manual-review-reference-line { margin: 0; font-size: 13px; color: #374151; }
+.manual-review-checklist { margin: 12px 0 18px; }
+.manual-review-checklist-table { width: 100%; border-collapse: collapse; font-size: 0.92em; }
+.manual-review-checklist-table th, .manual-review-checklist-table td { border-top: 1px solid rgba(127,127,127,.25); padding: 6px 8px; text-align: left; vertical-align: top; }
+.manual-review-checklist-table q { display: block; }
+.manual-review-checklist-table .checklist-not_provided td:nth-child(3) { color: #b42318; font-weight: 600; }
+.manual-review-checklist-table .checklist-provided td:nth-child(3) { color: #067647; }
