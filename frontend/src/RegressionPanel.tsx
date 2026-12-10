@@ -43,6 +43,19 @@ const ERRORS: Record<string, string> = {
 const message = (error: unknown) => error instanceof ApiError ? ERRORS[error.code] ?? error.message : '요청을 처리하지 못했습니다.'
 const errorText = (code?: string | null) => code ? ERRORS[code] ?? code : ''
 
+/** 다음 차수 리포트 초안(CSV, 엑셀용 BOM). 결함마다 업체 응답과 최근 대조 제안·근거. 확정 칸은 시험원이 채운다. */
+function nextRoundCsv(defects: Defect[], latest: Record<string, { row: CheckRow; check: Check }>): string {
+  const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+  const rows = [['결함 번호', '대상', '위치', '제목', '내용', '업체 응답 차수', '업체 응답', '업체 응답 내용', '대조 문서', '수정 여부 제안', '근거 문단', '근거 인용', '판단', '판단 주체', '확정(시험원)']]
+  for (const d of defects) {
+    const last = latest[d.defectId]
+    rows.push([d.defectId, TARGETS[d.target] ?? d.target, d.location, d.title, d.description, d.latestRound ? `${d.latestRound}차` : '', VENDOR[d.vendorStatus] ?? d.vendorStatus, d.vendorResponse,
+      last ? `${ROLES[last.check.role] ?? last.check.role} ${last.check.version}판` : '', last ? VERDICTS[last.row.verdict] ?? last.row.verdict : '대조 전',
+      last?.row.evidenceBlockId ?? '', last?.row.evidenceQuote ?? '', last?.row.reason ?? '', last ? (last.row.source === 'CODE' ? '코드' : 'Claude') : '', ''])
+  }
+  return '﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')
+}
+
 function blank(): Defect {
   return { defectId: '', target: 'MANUAL', location: '', title: '', description: '', expected: '', documentQuote: '', severity: '', vendorStatus: 'NO_RESPONSE', vendorResponse: '' }
 }
@@ -160,7 +173,12 @@ export function RegressionPanel({ submissionId, memberId, active }: { submission
     </section>
 
     <section className="regression-block">
-      <h3>2. 결함 대장 ({view.defects.length})</h3>
+      <div className="regression-toolbar"><h3>2. 결함 대장 ({view.defects.length})</h3>
+        <button className="quiet-button" disabled={view.defects.length === 0} onClick={() => {
+          const url = URL.createObjectURL(new Blob([nextRoundCsv(view.defects, latest)], { type: 'text/csv;charset=utf-8' })), link = document.createElement('a')
+          const next = Math.max(0, ...view.defects.map(d => d.latestRound ?? 0)) + 1
+          link.href = url; link.download = `결함리포트-${next}차-초안.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+        }}>다음 차수 리포트 초안(CSV)</button></div>
       {view.defects.length === 0 ? <p className="regression-hint">저장된 결함이 없습니다.</p> : <table className="regression-table">
         <thead><tr><th>번호</th><th>대상</th><th>위치·제목</th><th>업체 응답</th><th>최근 대조</th></tr></thead>
         <tbody>{view.defects.map(d => {
