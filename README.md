@@ -1,41 +1,84 @@
-# autoTest — 메뉴트리 기반 TC 생성과 시험 실행
+# autoTest — 메뉴트리 기반 TC 생성·시험 실행·결함 검토
 
-기업이 제공한 기능리스트·매뉴얼과 실제 화면을 바탕으로 메뉴트리를 작성하고, TC 생성·시험 수행·결함 검토를 지원하는 프로젝트입니다.
+기업이 제공한 문서(기능리스트·매뉴얼 등)와 실제 화면을 바탕으로 메뉴트리를 만들고, TC 생성 → 브라우저 시험 실행 → 매뉴얼·프로그램 결함 후보 검토까지 지원하는 프로젝트입니다.
+
+## 현재 상태 (2026-12-11)
+
+화면 왼쪽 단계 01~08 각각의 입력·산출물·서비스·모델은 **[작업 흐름 01~08 한눈에 보기](docs/WORKFLOW_OVERVIEW.md)** 가 기준 문서입니다. 아래는 요약입니다.
+
+| 단계 | 내용 | 모델 | 상태 |
+| --- | --- | --- | --- |
+| 01 자료 등록 | 문서 6종(상담서·시험합의서·기능리스트·매뉴얼·제품 정보 기재사항·제품설명서) 업로드, 글자 추출, Jev 검증 | Jev | 운영 |
+| 02 화면 수집 | 접속·로그인 테스트(과정 팝업·판정 근거), Playwright 수집, 원격 PC 실행기, 세션 로그인(SSO·2단계 인증), 판단 못 한 항목 검토 | Claude Haiku 5.5(수집당 최대 1회) | 운영 |
+| 03 메뉴트리 | 문서+수집 결과로 기능별 메뉴 경로·설명·근거, 검토·승인·Excel | 로컬 Qwen 또는 사용자가 옮기는 외부 LLM | 운영 |
+| 04 TC 생성 | 템플릿(`menu-tc-v3`) TC, 동작 단위 분리·선행 TC, 수행 방식(자동·수동·제외) | 없음(코드) | 운영 |
+| 05 시험 실행 | 시험 계획 → 조작 계획 → Playwright 수행 → 코드·모델 판정(.9 기준), 선행 TC 실패 시 "시험 불가" | 계획 Claude Opus 5.5, 조작 Qwen 또는 Claude(선택), 판정 Jev 또는 Claude(선택) | 운영 |
+| 06 매뉴얼 검토 | 매뉴얼·제품설명서 결함 후보(오탈자, 참고 자료·화면·시험 결과와 다른 설명, 문서 체크리스트) | Claude Opus 5.5(배치·캐시) | 운영 |
+| 07 결함 검토 | 05 판정·06 후보 확정·기각, 수동 TC 판정 입력 | — | 미구현 |
+| 08 리포트·재시험 | 기업용 리포트, 패치 후 재시험 | — | 미구현 |
+
+- **로그인 인증:** 웹 화면은 auth-service 계정·쿠키(JWT)로 로그인합니다. 게이트웨이가 검증한 회원으로 `X-Member-Id`를 다시 넣습니다. 업무 허브 등 외부 프로그램은 사용자별 API 키(`Authorization: Bearer atk_...`)를 씁니다([허브 연동](docs/HUB_API_INTEGRATION.md)).
+- **이 PC(메인 PC)는 운영 구성**입니다. `.env`의 `COMPOSE_FILE=docker-compose.yml;docker-compose.prod.yml` 때문에 `docker compose up -d --build`는 운영 서버를 다시 만듭니다. 브랜치 작업을 확인할 때 그대로 실행하지 마세요(아래 [테스트 서버](#테스트-서버-화면-개발)).
+- **외부 전송:** 06 매뉴얼 검토, 02 수집 검토, 05 시험 계획은 Claude API로 문서·화면 내용을 보냅니다(2026-12-07 결정). 05의 조작 계획·판정을 Claude로 바꾸는 것은 환경변수로 켜는 선택이며 기본은 로컬 Qwen·Jev입니다. 비밀번호는 어떤 모델에도 보내지 않습니다.
+
+### 05 시험 실행의 Claude 선택 (브랜치 `feat/claude-unified-execution`)
+
+설계·실측 기록: [Claude 기반 TC 실행 구조](docs/CLAUDE_EXECUTION_ARCHITECTURE.md).
+
+| 환경변수 | 기본 | 뜻 |
+| --- | --- | --- |
+| `EXECUTION_PLANNER_PROVIDER` | `ollama` | 조작 계획 모델. `claude`면 아래 모델 사용. 둘 사이 자동 대체 없음 |
+| `EXECUTION_CLAUDE_MODEL` / `EXECUTION_CLAUDE_EFFORT` | `claude-opus-5-5` / `medium` | 주 계획 모델 |
+| `EXECUTION_CLAUDE_STEP_MODEL` / `_STEP_EFFORT` | 비움(끔) / `medium` | 시험 계획 절차를 따르는 라운드만 싼 모델(예: `claude-haiku-5-5`). 막히면 주 모델이 다시 계획 |
+| `EXECUTION_JUDGE_PROVIDER` | `jev` | 결정 판정자. `claude`면 근거 id 인용을 코드가 검사 |
+| `EXECUTION_JUDGE_SHADOW` | 비움 | 다른 판정자를 비교용으로만 함께 실행(`shadowJudgment`, 결과 불변) |
+| `EXECUTION_JEV_MIN_CONFIDENCE` | `.9` | 결정 판정자 하나의 신뢰도 기준. 두 판정자 일치는 확정 조건이 아님(2026-12-05 결정) |
+| `ANTHROPIC_API_KEY` | — | manual-review-service와 ai-service가 같은 키를 씀(`CLAUDE_API_KEY`도 인정) |
+
+- 크레딧 부족·키 거부 같은 Claude 오류는 TC마다 `EXECUTION_CLAUDE_*` 코드와 한국어 사유로 남고, 같은 기능의 남은 TC는 호출 없이 "이어서 실행 가능"으로 둡니다.
+- TC마다 LLM 토큰과 추정 비용(`llmUsage`)을 기록해 실행 상세·합계에 보입니다.
+- 합성 5건 비교에서 계획·판정 모두 기대한 P/F를 골랐고 F→P 오판은 없었습니다. 실제 제품 TC 비교와 단계 조작 모델 실측은 아직입니다.
+
+## 테스트 서버 (화면 개발)
+
+운영 백엔드를 그대로 두고 이 브랜치의 화면만 띄웁니다. `/api`는 이 PC의 운영 Caddy(`https://localhost:18443`)로 전달되므로 **데이터는 운영과 같습니다.**
+
+```powershell
+npm --prefix frontend run dev:local-prod
+```
+
+- 주소: `http://localhost:5173` (5173이 쓰이고 있으면 `.claude/launch.json`의 `autotest-frontend-5174`). 운영 계정으로 로그인합니다.
+- 선행 조건: Docker Desktop이 켜져 있고 운영 컨테이너(caddy·gateway·TMS 등)가 떠 있어야 합니다.
+- 백엔드(ai-service·TMS 등) 변경은 이 방식으로 반영되지 않습니다. 백엔드를 확인하려면 운영과 다른 Compose 프로젝트 이름·포트의 격리 구성을 쓰거나 일회용 컨테이너로 테스트합니다(`node scripts/run-all-tests.mjs`).
+
+## 이전 기록
+
+아래 날짜가 붙은 내용은 당시 입력·버전의 기록입니다. 현재 소스와 전체 제품 품질이 모두 검증됐다는 뜻은 아닙니다.
 
 ### 2026-11-06 운영 배포·업무 허브 연동
 
-이 PC를 사내 서버로 쓰고, 별도 Electron 업무 허브(exe, 사용자 PC마다 설치, 같은 사내망)가 API로 연결하는 구성을 진행 중입니다. 운영 배포 구성, API 키 인증, 허브 조회 API v1은 모두 `main`에 합쳤습니다. 다음 LLM·개발자는 [인수인계 문서](docs/LLM_HANDOFF_2026-11-05.md)부터 읽으세요.
+이 PC를 사내 서버로 쓰고, Electron 업무 허브(exe)가 API로 연결합니다. 인수인계: [2026-11-05](docs/LLM_HANDOFF_2026-11-05.md), [2026-11-02](LLM_HANDOFF_2026-11-02.md).
 
 | 단계 | 상태 |
 | --- | --- |
-| 1 운영 배포 구성 — Docker만으로 전체 빌드·실행, Caddy HTTPS 단일 진입점, 내부 포트 비공개 | **구현·격리 검증 완료** ([운영 배포](docs/PRODUCTION_DEPLOYMENT.md)) |
-| 실제 서버를 운영 구성으로 전환 | 미수행(백업·DB 비밀번호 변경 후 사용자 승인 필요) |
-| 2 API 키 — 허브 등 외부 프로그램만 키로 인증, 게이트웨이가 `X-Member-Id`를 키의 회원으로 덮어씀. 사용자 로그인은 만들지 않음 | **구현·검증 완료** |
-| 3 허브 API v1 — `/api/v1/hub/*` 조회, 버전 검사, 웹 딥링크. 계약: [hub-api-v1.openapi.yaml](docs/hub-api-v1.openapi.yaml) | **구현·검증 완료** |
-| 허브에서 실행 시작·완료 알림 | **하지 않음**. 허브는 조회와 웹 화면 링크 이동만 합니다 |
+| 운영 배포 구성 — Docker만으로 전체 빌드·실행, Caddy HTTPS 단일 진입점, 내부 포트 비공개 | 구현·이 PC 적용 ([운영 배포](docs/PRODUCTION_DEPLOYMENT.md)) |
+| API 키 — 허브 등 외부 프로그램만 키로 인증, 게이트웨이가 `X-Member-Id`를 키의 회원으로 덮어씀 | 구현·검증 완료 |
+| 허브 API v1 — `/api/v1/hub/*` 조회, 버전 검사, 웹 딥링크. 계약: [hub-api-v1.openapi.yaml](docs/hub-api-v1.openapi.yaml) | 구현·검증 완료 |
+| 허브에서 실행 시작·완료 알림 | 하지 않음. 허브는 조회와 웹 화면 링크 이동만 |
 
-**주의:**
-- 웹 화면은 로그인 인증(`codex/auth-server` 브랜치, 2026-12-07 main 계열에 합침)을 씁니다. auth-service 계정·쿠키, 게이트웨이가 검증한 회원으로 `X-Member-Id`를 다시 넣습니다. 이 PC(메인 PC) 운영 구성에 적용되어 있습니다.
-- 허브는 exe에 공용 키를 넣지 않습니다. 사용자별 API 키(`node scripts/new-api-key.mjs <이름> <회원ID>`로 발급, 서버에는 해시만 저장)를 허브 설정에 입력하고, Electron main 프로세스에서만 API를 호출합니다. 설계는 [허브 연동](docs/HUB_API_INTEGRATION.md)에 있습니다.
-- 운영 구성의 검증은 별도 Compose 프로젝트에서 수행했습니다. 27B 실제 추론과 다른 PC에서의 접속은 아직 확인하지 않았습니다.
+### 2026-10-30 dev7 기준
 
-2026-10-30 `dev7` 작업 기준입니다. 로그인 27개·주요/부가 9개·CRUD 16개 TC를 모두 생성하고, 원본 보존과 Playwright 실행 선택을 분리합니다. [템플릿 규칙](docs/TC_TEMPLATE_DEV6.md)을 참고하세요. 최근에는 메뉴 포함·배치 검토, 한국어 우선 수집, 미완료 메뉴 선택 재수집, 실행기 점유 현황, 진행 표시, 최초 URL 확인, 저장 계정 로그인, 시험 작업 저장·복원, 조회 화면·검색 동작 확인을 보완했습니다.
+로그인 27개·주요/부가 9개·CRUD 16개 TC를 생성하고, 원본 보존과 Playwright 실행 선택을 분리합니다([템플릿 규칙](docs/TC_TEMPLATE_DEV6.md)). 파일 설명·연결 검토는 [코드 검토 보고서](docs/code-audit/REVIEW.md), [파일별 역할](docs/code-audit/FILE_INDEX.md)에 있습니다.
 
-2026-10-27 기준 파일 설명·연결 검토는 [코드 검토 보고서](docs/code-audit/REVIEW.md), [파일별 역할·선언 목록](docs/code-audit/FILE_INDEX.md), [추적 파일 인벤토리](docs/code-audit/inventory.json)에 보존합니다. 이후 2026-10-28 추가한 [이름 있는 시험 작업 저장·불러오기](docs/SAVED_WORKSPACES.md)는 아래 사용법을 따릅니다.
+**시험 작업 저장·복원:** 자료를 등록하면 문서 세트 UUID를 작업 ID로 쓰고, 메뉴트리·TC·시험 이력을 같은 ID 아래 보존합니다. 새로고침하면 마지막 작업과 탭을 복원하며 시험을 자동 재시작하지 않습니다([저장 작업](docs/SAVED_WORKSPACES.md)).
 
-**시험 작업 저장·복원:** 왼쪽에서 이름을 정해 자료를 등록하면 기존 문서 세트 UUID를 작업 ID로 사용합니다. 메뉴트리·TC·시험 이력은 같은 ID 아래 보존됩니다. **저장된 시험 작업 불러오기**로 기존 작업을 선택할 수 있고, 새로고침하면 마지막 선택 작업과 마지막 탭을 복원합니다. 각 단계의 저장 이력을 재조회하며 시험을 자동 재시작하지 않습니다. 저장하지 않은 편집·파일 선택은 복원하지 않습니다. 기존 자료 검증·승인 조건은 유지합니다.
+**개발 원칙:** `TestCase`는 사람이 검토하는 시험 정의, `실행 정보`는 프로그램이 읽는 수행 명세입니다. 단순 조회는 `execution-spec-v2-read` 단계·부족 정보·준비 검사를 씁니다([구현 구분](docs/code-audit/REVIEW.md), [1차 검증 범위](docs/READ_EXECUTION_SPECIFICATION.md)).
 
-**개발 원칙:** `TestCase`는 사람이 검토하는 시험 정의, `실행 정보`는 프로그램이 읽는 수행 명세입니다. TestCase 16열을 유지하며 실행 정보·내부 executionPlan·원문 근거·수집 메뉴 힌트는 이미 생성/전달합니다. 단순 조회에는 `execution-spec-v2-read`의 단계·부족 정보·준비 검사와 수행 경로도 있습니다. 새 조회 명세는 미연결 상태로 생성하며, 05의 조회 실행 명세 근거 연결 UI/API에서 수집 화면·조회 전제·조건별 원문 근거를 검토하고 저장할 수 있습니다. 설명형 조건은 추가 정보 필요로 유지합니다. 기존 메뉴 편집·TC 상세·판정 검토 기능이 없다는 의미가 아닙니다. [구현 구분](docs/code-audit/REVIEW.md), [1차 검증 범위](docs/READ_EXECUTION_SPECIFICATION.md)를 참고하세요.
+실제 NeoFlow 정상 로그인 한 건은 저장 계정 입력·한 번 제출·대시보드 진입까지 확인했습니다([정상 로그인 실행 계약](docs/SAVED_ACCOUNT_LOGIN_EXECUTION.md), [최초 URL 확인](docs/EXECUTION_INITIAL_ENTRY.md)). 2026-10-27 실행 모델을 `qwen3.8:27b`로 바꾼 기록은 [모델 변경 기록](docs/EXECUTION_MODEL_27B.md)에 있습니다.
 
-실제 NeoFlow 정상 로그인 한 건은 저장 계정 입력·한 번 제출·대시보드 진입까지 확인했습니다. 권한 등 TC의 나머지 기대 조건은 확인되지 않아 전체 판정은 미판정으로 보존했습니다. 한 건의 인증 성공을 전체 제품 자동 시험 성공으로 집계하지 않습니다. [정상 로그인 실행 계약](docs/SAVED_ACCOUNT_LOGIN_EXECUTION.md), [최초 URL 확인](docs/EXECUTION_INITIAL_ENTRY.md)을 참고하세요.
+## 단계별 구현 상세 (2026-10 기록 포함)
 
-2026-10-27 추가: 기존 장시간 실행은 사용자 승인 후 중지·보존했습니다. [TC별 시작 인증 상태·팝업 관찰](docs/EXECUTION_SESSION_STATE.md)을 수정하고 시험 계획 모델을 `qwen3.8:27b`로 변경합니다. Docker 메모리 24GB 적용 후 실제 모델 응답과 서버 반영을 확인했습니다. 세부 검증 상태는 [모델 변경 기록](docs/EXECUTION_MODEL_27B.md)에서 구분합니다.
-
-문서 접수, Jev 사전 점검, 로컬·원격 화면 수집, 통합 메뉴트리, 템플릿 TC 생성, **코드·로컬 Qwen 계획 → Playwright 수행 → 지원 범위 코드·Jev 판정 → 결과 저장** 프로토타입이 구현돼 있습니다. 아래 2026-10-22 검증 기록은 당시 입력·버전의 결과이며, 현재 버전의 전체 기능 품질을 보증하지 않습니다.
-
-## 현재 구현 상태
-
-아래 날짜가 붙은 검증은 당시 입력·버전의 기록입니다. 현재 소스와 전체 제품 품질이 모두 검증됐다는 뜻은 아닙니다. 27B 모델의 실제 로그인·배포 기록은 [2026-10-27 기록](docs/EXECUTION_MODEL_27B.md), 이후 조회·검색 검증 결과는 바로 아래 2026-10-30 기록을 따릅니다.
+아래 날짜가 붙은 검증은 당시 입력·버전의 기록입니다. 06 매뉴얼 검토·05 시험 계획 등 12월 기능은 [작업 흐름](docs/WORKFLOW_OVERVIEW.md)과 [매뉴얼 결함 검토 계획](docs/manual-defect/PLAN.md)을 따릅니다.
 
 ### 2026-10-30 개발·실행 결과
 
@@ -61,8 +104,8 @@ sample3의 Server 자료로 새 01~05 흐름을 실제 검증한 [산출물·실
 | 03 메뉴트리 | 문서·화면 고정, self-llm-v4 요청 ID·근거 번호 복원, 포함 행 강조·전체 포함·확실한 경로 복원, 기능 편집·분리·제외·승인·6열 Excel | 근거와 기능 사이 의미 연결의 사용자 검토 |
 | 04 TC 생성 | 승인 메뉴 또는 기존 메뉴 업로드, 기능구분, 템플릿 생성·저장·검색·페이지·상세·Excel/실행 JSON, 수집 근거가 있는 조회 화면·검색 보조 TC | TC 직접 수정·최종 승인·버전별 검토 |
 | 05 시험 실행 | TC별 독립 세션·확인 조건·증거, P 안전장치, 반복 쓰기 차단·재조회·텍스트 다운로드 확인, 조회 화면·목록 검색 코드 검증 | 데이터 값 정확성의 독립 기준, 생성·삭제 데이터 정리와 격리, 전체 제품 품질 검증 |
-| 06 결함 검토 | 증거 조회, 사유를 남긴 판정 수정, 후보 확정·기각·추가 시험, 변경 이력 | 업무별 결함 분류·재현 절차 편집 |
-| 07 리포트·재시험 | 제품·패치 버전, 선택/F·미판정 재시험 준비, 이전 실패 보존, Markdown 보고서 초안 | 기업용 서식·버전 간 비교 화면 |
+| 05 판정 검토 | 증거 조회, 사유를 남긴 판정 수정, 후보 확정·기각·추가 시험, 변경 이력, 재시험 준비, Markdown 보고서 초안 | 07 결함 검토·08 리포트 화면으로 옮기기, 기업용 서식 |
+| 06 매뉴얼 검토 | 참고 자료 6종·검토 대상 분리, Claude Opus 배치 검토, 근거 인용 대조, 문서 체크리스트, 1-2-6 빠른 경로 | 실제 문서 대량 검토 결과 축적 |
 
 UI는 Postman을 참고한 좌측 단계 탐색과 접기·펼치기, 표 페이지 나누기를 사용합니다. Inter 기본 13px, 코드 영역 JetBrains Mono, 주황색 주요 버튼과 한국어 안내를 사용합니다.
 
@@ -74,9 +117,10 @@ UI는 Postman을 참고한 좌측 단계 탐색과 접기·펼치기, 표 페이
   → 접속·로그인 확인 → Playwright 화면·구조 수집
   → 통합 메뉴트리 검토·승인 또는 기존 메뉴트리 업로드
   → 프로그램 코드 + 버전 관리 템플릿으로 TC 생성
-  → 시험 준비 → TC별 코드 절차 또는 Qwen 보완 계획 → 독립 Playwright 세션·증거 수집
-  → 지원 범위의 코드 판정 또는 Jev 판정 → 사용자 결과 검토
-  → 결함 검토 → 보고서 초안 → 패치 후 선택 재시험
+  → 시험 계획(Claude Opus: TC별 실행·해당 없음·자료 필요·수동, 화면 기준 절차)
+  → TC별 코드 절차 또는 조작 계획(Qwen 또는 Claude) → 독립 Playwright 세션·증거 수집
+  → 지원 범위의 코드 판정 또는 Jev/Claude 판정(.9 기준) → 사용자 결과 검토
+  → 06 매뉴얼 검토(Claude Opus) → 07 결함 검토 → 08 보고서·재시험(미구현)
 ```
 
 | 역할 | 현재 사용 방식 |
@@ -84,11 +128,13 @@ UI는 Postman을 참고한 좌측 단계 탐색과 접기·펼치기, 표 페이
 | 문서 사전 점검 | 프로그램의 추출 품질 검사 + Jev의 역할·가독성·제품 일치 판단 |
 | 메뉴트리 작성 | 공통 지침을 외부 LLM에 한 번 등록 → 제품별 프롬프트 전달 → JSON 가져오기·검토. 로컬 자동 생성 버튼은 숨김 |
 | 현재 메뉴트리 TC 생성 | LLM 없이 Java 생성기와 menu-tc-v3.json 템플릿 |
-| 시험 계획 | 코드 기반 메뉴 이동·조회/단일 조작 완료 기준 + 로컬 qwen3.8:27b 보완 계획. 실제 서버 검증 상태는 모델 변경 기록 참고 |
+| 시험 계획 | 실행 전 기능마다 Claude Opus가 TC별 결정과 절차를 만듦(`LLM_USE_TC_PLAN`으로 Qwen 가능). 결제·탈퇴 등은 코드가 수동으로 돌림 |
+| 조작 계획 | 코드 기반 메뉴 이동·조회/단일 조작 완료 기준 + 로컬 Qwen(기본) 또는 Claude(`EXECUTION_PLANNER_PROVIDER=claude`) 보완 계획 |
 | 실제 수행 | Playwright, 관찰 요소 클릭·입력·선택·허용 링크 이동 |
-| 시험 판정 | 지원되는 조회 화면·검색 동작과 명시적 문구는 코드가 증거를 대조하고, 그 밖의 지원 항목은 Jev가 실제 텍스트·수행 기록과 TC 기대 결과를 비교 |
+| 시험 판정 | 지원되는 조회 화면·검색 동작과 명시적 문구는 코드가 증거를 대조하고, 그 밖의 항목은 Jev(기본) 또는 Claude가 실제 텍스트·수행 기록과 TC 기대 결과를 비교 |
+| 수집 검토·매뉴얼 검토 | 02 판단 못 한 항목은 Claude Haiku, 06 매뉴얼·제품설명서 결함 후보는 Claude Opus. 모델 배정은 `manual-review-service/llm_models.py`의 `LLM_USE_<용도>` |
 
-시험 실행은 외부 생성형 LLM을 호출하거나 자동 대체하지 않습니다. **Jev 자체는 외부 TypeSafe API이므로 완전한 오프라인 구성은 아닙니다.** 비밀번호는 Qwen/Jev에 전달하지 않습니다. 기존 LLM TC API와 제품 설명 PDF 코드는 별도로 보존하며 PDF 신규 생성·재출력은 기본 비활성화합니다.
+05 시험 계획·02 수집 검토·06 매뉴얼 검토는 Claude API로 내용을 보냅니다. 05 조작 계획·판정은 설정한 경우에만 Claude로 보내며, 로컬 Qwen과 Claude 사이 자동 대체는 없습니다. **Jev 자체도 외부 TypeSafe API이므로 완전한 오프라인 구성은 아닙니다.** 비밀번호는 어떤 모델에도 전달하지 않습니다. 기존 LLM TC API와 제품 설명 PDF 코드는 별도로 보존하며 PDF 신규 생성·재출력은 기본 비활성화합니다.
 
 ## 주요 기능과 현재 제약
 
@@ -158,11 +204,13 @@ F는 결함 후보이며 담당자 검토가 필요합니다. 06/07에서 사유
 | --- | --- | --- |
 | frontend | 5173 기본, 실행 시 지정 가능 | React·TypeScript·Vite 작업 화면 |
 | api-gateway | 8080 | 제출·수집·실행 API 라우팅 |
-| auth-service | 8081 | 인증 골격, 실제 인증·역할 권한은 후속 |
+| auth-service | 8081 | 웹 로그인 계정·쿠키(JWT) 발급. 역할별 권한은 후속 |
 | test-management-service | 8082 | 문서·메뉴·TC·실행 이력 및 실제 워커 |
 | test-execution-service | 8083 | 골격. 현재 실행 워커는 TMS에 있음 |
 | report-service | 8084 | 리포트 골격 |
-| ai-service | 8005 | 문서 접수·Jev 검사·메뉴/문서 생성·Qwen 계획·Jev 판정 |
+| ai-service | 8005 | 문서 접수·Jev 검사·메뉴/문서 생성, 05 조작 계획(Qwen/Claude)·판정(Jev/Claude) |
+| manual-review-service | 없음(내부망) | 06 매뉴얼 검토·05 시험 계획·02 수집 검토(Claude), 문서 OCR. `COMPOSE_PROFILES=manual-review` |
+| caddy(운영 구성) | 443/80, 이 PC 18443 | HTTPS 단일 진입점. 운영 구성에서는 위 내부 포트를 열지 않음 |
 | crawler-service | 8006 | Playwright 수집·접속 검사·TC 브라우저 수행 |
 | Ollama | 21434 → 내부 11434 | 로컬 Qwen |
 | PostgreSQL 16 + pgvector | 5432 | 운영 autotest, 격리 테스트 autotest_test |
@@ -173,17 +221,19 @@ Gateway의 /api/submissions/**와 /api/crawl-agents/**는 TMS로 연결됩니다
 ```text
 frontend/                      단계별 UI, 연결 팝업, 실행 결과
 test-management-service/       Java 업무 API·저장·실행 워커
-  src/main/resources/db/migration/  Flyway V1~V26
+  src/main/resources/db/migration/  Flyway V1~V35
   src/main/resources/tc-templates/  버전 관리 시험 기준
-ai-service/                    FastAPI, Jev, Ollama, 생성·계획·판정
+ai-service/                    FastAPI, Jev, Ollama/Claude, 생성·조작 계획·판정
+manual-review-service/         FastAPI, Claude(llm_models.py), 06 검토·05 시험 계획·OCR
 crawler-service/               로컬 Playwright·Windows 원격 실행기
 api-gateway/                   Spring Cloud Gateway
-auth-service/, report-service/, test-execution-service/  골격
+auth-service/                  로그인 계정·JWT
+report-service/, test-execution-service/  골격
 db/, common-lib/               PostgreSQL 이미지·Java 공통 모듈
 sample/, scripts/, output/, docs/   원본·검증·기록·상세 계약
 ```
 
-주요 영속 데이터는 submissions/submission_files, submission_ai_deliveries, product_description_jobs, tc_generation_jobs, playwright_crawl_setups, playwright_crawl_jobs, functional_menu_jobs, menu_tc_sets, test_execution_runs/evidence, submission_workspaces입니다. V21은 메뉴 TC, V22는 업로드 메뉴, V23~V25는 실행·증거, V26은 작업 이름·마지막 탭입니다. 과거 메모리 TC 저장소와 현재 영속 생성 결과를 혼동하지 않습니다. Hibernate는 ddl-auto=validate이며 기존 Flyway 파일을 수정하지 않습니다.
+주요 영속 데이터는 submissions/submission_files, submission_ai_deliveries, product_description_jobs, tc_generation_jobs, playwright_crawl_setups, playwright_crawl_jobs, functional_menu_jobs, menu_tc_sets, test_execution_runs/evidence, submission_workspaces입니다. V21은 메뉴 TC, V22는 업로드 메뉴, V23~V25는 실행·증거, V26은 작업 이름·마지막 탭, V31~V35는 문서 페이지 추출·시험 세트 요약·결함 검토·브라우저 확인 기록·TC 시험 계획입니다. 과거 메모리 TC 저장소와 현재 영속 생성 결과를 혼동하지 않습니다. Hibernate는 ddl-auto=validate이며 기존 Flyway 파일을 수정하지 않습니다.
 
 ## 주요 API
 
@@ -274,9 +324,18 @@ LLM_PROVIDER=ollama
 LLM_MODEL=qwen3:4b
 # 시험 실행 모델: 위 생성 설정과 별도
 EXECUTION_QWEN_MODEL=qwen3.8:27b
+
+# Claude(06 매뉴얼 검토·05 시험 계획·02 수집 검토, 선택 시 05 조작·판정)
+ANTHROPIC_API_KEY=
+COMPOSE_PROFILES=manual-review
+MANUAL_REVIEW_CLAUDE_MODE=real
+EXECUTION_PLANNER_PROVIDER=ollama
+EXECUTION_JUDGE_PROVIDER=jev
 ```
 
-Compose 기본 LLM_MODE는 mock이므로 실제 문서·메뉴 생성에 쓸 때 명시적으로 바꿉니다. 시험 실행은 별도 로컬 Qwen 경로를 사용하고 Jev 키가 필요합니다. DB 개발 계정은 Compose의 test/test, DB는 autotest입니다. S3_BUCKET을 .env에 적는 것만으로 저장 버킷이 바뀌지는 않습니다.
+전체 항목과 설명은 [.env.prod.example](.env.prod.example)에 있습니다.
+
+Compose 기본 LLM_MODE는 mock이므로 실제 문서·메뉴 생성에 쓸 때 명시적으로 바꿉니다. `MANUAL_REVIEW_CLAUDE_MODE`도 기본 mock(네트워크 없음)입니다. 시험 실행은 기본 로컬 Qwen 경로이며 Jev 판정이면 Jev 키, Claude 계획·판정이면 `ANTHROPIC_API_KEY`가 필요합니다. DB 개발 계정은 Compose의 test/test, DB는 autotest입니다. S3_BUCKET을 .env에 적는 것만으로 저장 버킷이 바뀌지는 않습니다.
 
 ```powershell
 # 루트에서 실행. TMS/Gateway 이미지는 미리 만든 JAR을 복사한다.
@@ -357,6 +416,15 @@ AI·crawler 테스트는 조작 실패·범위·취소·낮은 confidence를, DB
 
 ## 다음 계획
 
+2026-12-11 기준:
+
+1. **07 결함 검토·08 리포트 화면:** 05 판정과 06 후보를 한곳에서 확정·기각하고 수동 TC 판정을 입력. 현재는 05 화면 안의 판정 검토와 Markdown 보고서 초안만 있습니다.
+2. **05 Claude 실행 실측:** 실제 제품 TC로 Qwen·Claude 계획과 Jev·Claude 판정 비교, 단계 조작 모델(Haiku)의 시간·비용 측정. 실제 제품 화면을 외부로 보내는 범위는 회사 정책 확인 후.
+3. **실행 단위 중단:** Claude 크레딧 부족·키 거부가 나면 TMS 워커가 남은 기능을 돌리지 않고 실행을 멈추기.
+4. **Claude 설정 통일:** manual-review-service(`LLM_USE_<용도>`, SDK 1.17)와 ai-service(`EXECUTION_CLAUDE_*`, SDK 2.17)의 모델 배정·SDK 버전 정리.
+
+### 2026-10-27 합의 우선순위 (기록)
+
 2026-10-27 합의한 우선순위입니다. 각 단위 완료 후 구현·검증 범위와 미완료 사항을 보고하고 사용자 첨삭을 반영한 다음 확장합니다.
 
 1. **조회 TC 실행 정보 연결 — 1차 구현:** 기존 구조화 명세를 활용해 단계·미연결 사유를 기록하고 준비/실행 전 검사 및 준비된 명세의 수행 경로를 추가했습니다. TestCase 4,466건의 셀 동일성과 실제 Chromium 합성 시험을 확인했습니다. 2026-11-04 사용자 근거 연결 UI/API를 추가했습니다. 생성본 자동 연결과 일반 데이터 비교는 후속입니다.
@@ -379,7 +447,7 @@ AI·crawler 테스트는 조작 실패·범위·취소·낮은 confidence를, DB
 7. **후속 보관 — 사전 필요 자료:** 실행 전에 파일/폴더를 업로드하고 TC·기능에 연결하는 구상입니다. 요청에 따라 기록만 하며 지금 구현하지 않습니다.
 8. **이후 확장:** 이미 있는 같은 출처 iframe·활성 팝업 관찰·결함 상태 저장과 구분해, 다른 출처 iframe·원격 TC 수행·공통/문서 자동 시험·기업용 서식·실제 사용자 인증/인가·표준 판 관리를 보완합니다.
 
-현재는 로컬 Qwen + Jev를 유지합니다. 실제 검증에서 부족한 부분을 확인한 뒤 모델 크기·질문 분해를 개선하고 필요할 때 외부 생성형 LLM을 검토합니다. 상세 완료 기준: [개발 계획](docs/DEVELOPMENT_PLAN.md).
+(2026-10-27 당시에는 로컬 Qwen + Jev 유지가 방침이었고, 2026-12 매뉴얼 검토부터 Claude를 도입했습니다.) 상세 완료 기준: [개발 계획](docs/DEVELOPMENT_PLAN.md).
 
 ## 주요 변경 이력과 문서
 
@@ -395,5 +463,8 @@ AI·crawler 테스트는 조작 실패·범위·취소·낮은 confidence를, DB
 | ab11bd3 | Qwen 계획·Playwright 수행·Jev 판정, 로그인 기록 분류 수정 |
 | 582a893 | 당시 사용자 LLM UI·규칙 v2·경고. 당시 제약이며 현재는 self-llm-v4 계약 |
 | 56f7fc7, 5757318, d370e0e, ccfe317 | TC별 인증 시작 상태·활성 팝업 관찰, 실행 모델 27B·로딩 대기, 기대 조건 번호 분리 보완 |
+| 55ffa3a | 로그인 인증(auth-service 계정·쿠키·JWT) 합침 |
+| 65d8a4c~03a1359 | 06 매뉴얼·프로그램 결함 검토(Claude Opus), 1-2-6 경로, 02 수집 Claude 검토, 04 동작 단위 TC·선행 TC, 05 시험 계획, 용도별 LLM 배정 |
+| c7e5309~eff4e21 | 05 조작 계획·판정 Claude 선택, 근거 인용 검사, 비교 판정, 단계 조작 모델, Claude 오류 코드·TC별 사용량 |
 
 과거 코드 제출·@test 파싱/ZIP 경로는 현재 문서 기반 시험 흐름이 아닙니다. MinIO를 재도입하거나 과거 구현을 현재 지원으로 설명하지 않습니다. 작업 규칙은 [AGENT.md](AGENT.md), 상세 계약은 [메뉴트리](docs/FUNCTIONAL_MENU_WORKFLOW.md), [TC 생성](docs/MENU_TC_GENERATOR.md), [시험 실행](docs/TEST_EXECUTION_DEV5.md), [개발 계획](docs/DEVELOPMENT_PLAN.md)을 참고하세요.
