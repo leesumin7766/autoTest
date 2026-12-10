@@ -90,7 +90,7 @@ public class TestExecutionService {
                     .put("reasonCode",specificationReason.isEmpty()?"EXECUTION_PREREQUISITE_REQUIRED":"EXECUTION_SPEC_NEEDS_CONTEXT");
                 if(!specificationReason.isEmpty())item.set("missingBindings",tc.path("executionPlan").path("specification").path("missingBindings").deepCopy());
             }
-            // 05 시험 계획(Claude): 시험원이 수행 방식을 정하지 않은 TC에만 반영한다. 실행 TC에는 구체 절차를 붙인다.
+            // 05 시험 계획(LLM): 시험원이 수행 방식을 정하지 않은 TC에만 반영한다. 실행 TC에는 구체 절차를 붙인다.
             TcPlanService.apply(item,planned.get(tc.path("id").asText()));
         }
         snapshot.put("caseCount",items.size()).put("groupCount",groups.size());

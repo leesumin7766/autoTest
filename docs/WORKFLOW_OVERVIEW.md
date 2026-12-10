@@ -74,7 +74,7 @@
 
 - **흐름**: TC 선택 → 실행 snapshot 고정 → 기능별로 Qwen이 조작을 계획 → Playwright가 실제로 수행 → Jev가 P/F/N/A 판정.
 - **판정 보류**: 확신이 낮으면 미판정으로 남긴다.
-- **시험 계획(Claude Opus, TC 세트당 1번)**: TC는 템플릿에서 나와 제품과 딱 맞지 않으므로, 실행 전에 기능마다 TC 목록과 02 수집 화면을 Claude(`claude_models.py`의 `tc-plan` → opus)에 보내 TC별로 자동 실행·해당 없음 제안·시험 자료 필요·수동 시험을 정한다. 자동 실행 TC에는 실제 화면 이름으로 쓴 절차·확인 조건을 붙여 실행기에 넘기고(지시일 뿐 증거가 아님), 해당 없음은 N/A "제안"으로 남겨 사람이 확정한다. P/F는 정하지 않는다. TC 생성 화면에서 수행 방식을 직접 정한 TC는 계획보다 우선한다.
+- **시험 계획(Claude Opus, TC 세트당 1번)**: TC는 템플릿에서 나와 제품과 딱 맞지 않으므로, 실행 전에 기능마다 TC 목록과 02 수집 화면을 LLM(`llm_models.py`의 `tc-plan`, 기본 opus, `LLM_USE_TC_PLAN=qwen3:8b` 등 Qwen 버전이면 로컬)에 보내 TC별로 자동 실행·해당 없음 제안·시험 자료 필요·수동 시험을 정한다. 자동 실행 TC에는 실제 화면 이름으로 쓴 절차·확인 조건을 붙여 실행기에 넘기고(지시일 뿐 증거가 아님), 해당 없음은 N/A "제안"으로 남겨 사람이 확정한다. P/F는 정하지 않는다. TC 생성 화면에서 수행 방식을 직접 정한 TC는 계획보다 우선한다.
 - **수동 TC**: 실행기로 보내지 않고 결과 입력 대기로 둔다.
 - **02와의 차이**: 같은 Playwright를 쓰지만 02는 화면을 둘러보며 모으고, 05는 TC를 보고 정해진 조작을 수행한 뒤 판정한다.
 - 자세히: [TEST_EXECUTION_DEV5.md](TEST_EXECUTION_DEV5.md), [TEST_EXECUTION_WORKFLOW.md](TEST_EXECUTION_WORKFLOW.md), [EXECUTION_MODEL_27B.md](EXECUTION_MODEL_27B.md), [READ_EXECUTION_SPECIFICATION.md](READ_EXECUTION_SPECIFICATION.md)
@@ -112,7 +112,7 @@
 | Claude Opus 5.5 (Anthropic API) | 05 | 시험 계획: TC별 실행·해당 없음·자료 필요·수동과 구체 절차(기능당 1번 호출) |
 | Claude Haiku 5.5 (Anthropic API) | 02 | 화면 수집 중 스스로 판단 못 한 항목 판정(수집 1회당 최대 1번 호출) |
 
-Claude 등급(Haiku·Sonnet·Opus)과 용도별 배정은 `manual-review-service/claude_models.py` 한 곳에 있다. 등급마다 다른 점(모델 ID, 서버 측 대체 모델 지원)은 등급 클래스가 덮어쓰고, 운영에서는 `CLAUDE_USE_<용도>=haiku|sonnet|opus`, `CLAUDE_MODEL_<등급>=<모델 ID>`로 코드 수정 없이 바꾼다.
+LLM 모델과 용도별 배정은 `manual-review-service/llm_models.py` 한 곳에 있다. 모델은 제공자별 클래스(Anthropic: Haiku·Sonnet·Opus, 로컬 Ollama: Qwen)가 다른 점(모델 ID, 이미지 입력, 서버 측 대체 모델, 호출 방식)만 덮어쓰고, 호출하는 기능은 `structured_call(..., use=)` 하나만 쓴다. 운영에서는 `LLM_USE_<용도>=haiku|sonnet|opus|<Qwen 버전>`로 코드 수정 없이 바꾼다(예: `LLM_USE_TC_PLAN=qwen3:8b`). Qwen은 버전(`qwen3.8:27b` 이미지 입력, `qwen3:8b`·`qwen3:4b` 텍스트만)까지 구분해 등록하고, 화면에도 버전 이름이 표시된다. 로컬 모델은 비용이 없고 외부로 나가지 않지만 느리며(기능 하나씩 처리), 06의 배치는 서비스 안에서 순서대로 처리한다. 05 시험 계획은 모델 판단과 무관하게 결제·충전·구매·환불·회원 탈퇴·외부 발송 TC를 수동(MANUAL)으로 돌리는 안전장치가 있다(조회·내역 기능은 제외).
 | 외부 LLM(사용자 수동 전달) | 03 | 프롬프트를 사용자가 직접 옮겨 메뉴트리 작성 |
 
 Anthropic 사용량 화면에는 02·06의 Claude 사용분만 나온다. Jev·Qwen 사용분은 그 화면에 나오지 않는다.

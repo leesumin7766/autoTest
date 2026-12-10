@@ -5,11 +5,12 @@ TC는 공통 템플릿으로 생성되어 제품과 딱 맞지 않는다. 계획
 - NOT_APPLICABLE: 기능에 TC가 말하는 대상이 없다. 해당 없음 "제안"일 뿐이며 사람이 확인한다.
 - NEEDS_INPUT:    시험 자료(파일, 다른 계정, 기대 데이터)가 있어야 한다.
 - MANUAL:         자동으로 하면 안 되거나(실결제, 외부 발송, 계정 삭제) 브라우저로 관찰할 수 없다.
-P/F 판정은 하지 않는다(판정은 실행 뒤 Jev). 모델 등급은 claude_models.py 의 'tc-plan' 용도.
+P/F 판정은 하지 않는다(판정은 실행 뒤 Jev). 모델 등급은 llm_models.py 의 'tc-plan' 용도.
 """
 import base64
 import json
 import logging
+import re
 
 import claude_client as cc
 
@@ -114,6 +115,18 @@ def content(request):
     return blocks
 
 
+# 모델과 무관한 안전장치: 실제 비용·되돌릴 수 없는 동작은 어떤 모델이 EXECUTE 라고 해도 수동으로 돌린다(작은 로컬 모델이 규칙을 놓친다).
+_IRREVERSIBLE = re.compile(r'결제|구매|환불|충전|회원\s*탈퇴|계정\s*삭제|외부\s*(발송|전송)')
+_READ_ONLY = re.compile(r'(조회|내역|목록|확인)$')
+
+
+def _irreversible(request, tc):
+    name = request['feature']['functionName'].strip()
+    if _READ_ONLY.search(name):
+        return False
+    return bool(_IRREVERSIBLE.search(name) or _IRREVERSIBLE.search(tc.get('scenario') or ''))
+
+
 def decisions(request, data):
     """Exactly one decision per TC sent: unknown ids dropped, missing ones left to the existing executor."""
     answers = {}
@@ -126,9 +139,16 @@ def decisions(request, data):
                                 'steps': _texts(raw.get('steps'), 10, 200) if execute else [],
                                 'check': _text(raw.get('check'), 400) if execute else '',
                                 'missing': _texts(raw.get('missing'), 8, 150) if raw['decision'] == 'NEEDS_INPUT' else []}
-    return [answers.get(tc['tcId']) or {'tcId': tc['tcId'], 'decision': 'EXECUTE', 'answered': False,
-                                        'reason': 'Claude가 이 TC에 답하지 않아 기존 방식으로 실행합니다.', 'evidence': '',
-                                        'steps': [], 'check': '', 'missing': []} for tc in request['cases']]
+    out = []
+    for tc in request['cases']:
+        answer = answers.get(tc['tcId']) or {'tcId': tc['tcId'], 'decision': 'EXECUTE', 'answered': False,
+                                             'reason': 'LLM이 이 TC에 답하지 않아 기존 방식으로 실행합니다.', 'evidence': '',
+                                             'steps': [], 'check': '', 'missing': []}
+        if answer['decision'] == 'EXECUTE' and _irreversible(request, tc):
+            answer = {**answer, 'decision': 'MANUAL', 'steps': [], 'check': '', 'guarded': True,
+                      'reason': '결제·충전·탈퇴 등 실제 비용이나 되돌릴 수 없는 동작이라 사람이 수행합니다(자동 안전장치). 모델 판단: ' + answer['reason']}
+        out.append(answer)
+    return out
 
 
 def plan(body):

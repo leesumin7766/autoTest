@@ -24,6 +24,7 @@ import claude_client as cc
 import defect_review
 import crawl_review
 import tc_plan
+import llm_models
 from review import review_blocks, lifecycle_check, load_catalog, ReviewFailure
 from tasks import TaskRuntime, Cancelled, Busy
 
@@ -503,3 +504,12 @@ def tc_plan_call(body: dict):
         raise HTTPException(422, str(error))
     except cc.ClaudeError as error:
         raise HTTPException(503, error.code)
+
+
+@app.get('/llm-models', dependencies=[Depends(internal)])
+def llm_model_assignments():
+    """용도마다 지금 쓰는 모델(제공자·유료 여부). 화면 안내와 호출 방식(로컬은 한 번에 하나) 결정에 쓴다."""
+    try:
+        return {'uses': llm_models.assignments()}
+    except ValueError as error:
+        raise HTTPException(503, 'LLM_NOT_CONFIGURED') from None

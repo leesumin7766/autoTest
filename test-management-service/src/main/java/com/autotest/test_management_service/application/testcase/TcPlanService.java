@@ -21,20 +21,21 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * 05 시험 계획. TC는 템플릿에서 나와 제품과 딱 맞지 않으므로, 실행 전에 Claude(용도 tc-plan, 기본 Opus)가 기능마다
+ * 05 시험 계획. TC는 템플릿에서 나와 제품과 딱 맞지 않으므로, 실행 전에 LLM(manual-review 의 llm_models 용도 tc-plan: Claude 또는 로컬 Qwen)이 기능마다
  * TC 목록과 02 수집 화면을 보고 TC별로 실행(EXECUTE)·해당 없음 제안(NOT_APPLICABLE)·자료 필요(NEEDS_INPUT)·수동(MANUAL)을 정한다.
  * 계획은 TC 세트당 한 번 만들고, 시험 준비(TestExecutionService.prepare) 때 시험원이 직접 정하지 않은 TC에만 반영한다.
  */
 @Service
 public class TcPlanService {
     static final Set<String> DECISIONS=Set.of("EXECUTE","NOT_APPLICABLE","NEEDS_INPUT","MANUAL");
-    private static final int PARALLEL=4;
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final MenuTcService cases;
     private final String endpoint, token;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    private final ExecutorService runner=Executors.newSingleThreadExecutor(), calls=Executors.newFixedThreadPool(PARALLEL);
+    private final ExecutorService runner=Executors.newSingleThreadExecutor();
+    /** Anthropic: 4 features at once. A local model answers one request at a time, so it gets one. */
+    private final ExecutorService remoteCalls=Executors.newFixedThreadPool(4), localCalls=Executors.newSingleThreadExecutor();
 
     public TcPlanService(JdbcTemplate jdbc,ObjectMapper mapper,MenuTcService cases,
             @Value("${MANUAL_REVIEW_SERVICE_URL:http://localhost:8007}")String endpoint,
@@ -44,7 +45,7 @@ public class TcPlanService {
     @PostConstruct void recover(){
         try{jdbc.update("UPDATE tc_test_plans SET status='INTERRUPTED',updated_at=now() WHERE status='RUNNING'");}catch(Exception ignored){}
     }
-    @PreDestroy void close(){runner.shutdownNow();calls.shutdownNow();}
+    @PreDestroy void close(){runner.shutdownNow();remoteCalls.shutdownNow();localCalls.shutdownNow();}
 
     private static ProductDescriptionException error(HttpStatus status,String code,String message){return new ProductDescriptionException(status,code,message);}
 
@@ -56,6 +57,7 @@ public class TcPlanService {
         var out=mapper.createObjectNode();
         if(rows.isEmpty())out.put("status","NONE");else out.setAll(rows.getFirst());
         out.put("configured",configured());
+        if(configured())out.set("model",model());
         return out;
     }
 
@@ -70,6 +72,7 @@ public class TcPlanService {
             (rs,n)->UUID.fromString(rs.getString(1)),submission,member);
         UUID crawlJob=crawl.isEmpty()?null:crawl.getFirst();
         var plan=mapper.createObjectNode().put("startedAt",Instant.now().toString()).put("featureCount",0).put("doneCount",0);var kept=plan.putArray("features");
+        plan.set("model",model());
         if(!all){
             var previous=jdbc.query("SELECT crawl_job_id,plan::text FROM tc_test_plans WHERE set_id=?",(rs,n)->new Object[]{rs.getString(1),rs.getString(2)},set);
             // A different crawl means different screens: plan everything again.
@@ -98,6 +101,7 @@ public class TcPlanService {
             Map<String,JsonNode> features=new HashMap<>();output.path("features").forEach(f->features.put(f.path("featureId").asText(),f));
             plan.put("featureCount",groups.size());save(set,plan,"RUNNING");
             final var shared=plan;
+            var calls="ollama".equals(plan.path("model").path("provider").asText())?localCalls:remoteCalls;
             var futures=new ArrayList<CompletableFuture<Void>>();
             Set<String> done=new HashSet<>();plan.path("features").forEach(f->done.add(f.path("featureId").asText()));
             for(var entry:groups.entrySet()){
@@ -150,7 +154,7 @@ public class TcPlanService {
         }
         try{
             var response=http.send(HttpRequest.newBuilder(URI.create(endpoint+"/tc-plans")).header("X-Internal-Token",token).header("Content-Type","application/json")
-                .timeout(Duration.ofSeconds(300)).POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build(),HttpResponse.BodyHandlers.ofString());
+                .timeout(Duration.ofSeconds(1800)).POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build(),HttpResponse.BodyHandlers.ofString());
             var answer=mapper.readTree(response.body());
             if(response.statusCode()!=200){
                 String code=answer.path("detail").asText("");
@@ -172,6 +176,15 @@ public class TcPlanService {
         catch(Exception failure){return result.put("error","TC_PLAN_UNAVAILABLE");}
     }
 
+    /** The model assigned to tc-plan right now ({provider, model, paid}); empty when the review service does not answer. */
+    private JsonNode model(){
+        try{
+            var response=http.send(HttpRequest.newBuilder(URI.create(endpoint+"/llm-models")).header("X-Internal-Token",token).timeout(Duration.ofSeconds(5)).GET().build(),HttpResponse.BodyHandlers.ofString());
+            if(response.statusCode()==200){var use=mapper.readTree(response.body()).path("uses").path("tc-plan");
+                if(use.isObject())return mapper.createObjectNode().put("provider",use.path("provider").asText()).put("model",use.path("model").asText()).put("paid",use.path("paid").asBoolean(true));}
+        }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}catch(Exception ignored){}
+        return mapper.createObjectNode();
+    }
     private List<ObjectNode> pages(UUID job){
         return jdbc.query("SELECT page_index,url,nav_transition::text,left(body_text,6000) FROM playwright_crawl_pages WHERE job_id=? ORDER BY page_index",(rs,n)->{
             var page=mapper.createObjectNode().put("pageIndex",rs.getInt(1)).put("url",rs.getString(2)).put("bodyText",rs.getString(4)==null?"":rs.getString(4));
@@ -232,15 +245,15 @@ public class TcPlanService {
         var plan=item.putObject("testPlan");plan.setAll((ObjectNode)decision.deepCopy());
         switch(decision.path("decision").asText()){
             case "MANUAL"->item.put("executionStatus","MANUAL").put("executionMode","MANUAL").put("reasonCode","EXECUTION_PLAN_MANUAL")
-                .put("reason","시험 계획(Claude): 수동 시험 — "+why);
+                .put("reason","시험 계획(LLM): 수동 시험 — "+why);
             case "NOT_APPLICABLE"->item.put("executionStatus","EXCLUDED").put("judgmentStatus","NEEDS_REVIEW").put("proposedResult","N/A").put("reasonCode","EXECUTION_PLAN_NOT_APPLICABLE")
-                .put("reason","시험 계획(Claude): 해당 없음 제안 — "+why+(evidence.isBlank()?"":" (근거: "+evidence+")"));
+                .put("reason","시험 계획(LLM): 해당 없음 제안 — "+why+(evidence.isBlank()?"":" (근거: "+evidence+")"));
             case "NEEDS_INPUT"->{
                 String context=TcExecutionContext.status(tc);
                 if(TcExecutionContext.COMPLETE.equals(context))return;
                 var missing=new ArrayList<String>();decision.path("missing").forEach(m->missing.add(m.asText()));
                 item.put("executionStatus","NEEDS_CONTEXT").put("judgmentStatus","NOT_EXECUTED").put("reasonCode","EXECUTION_PLAN_NEEDS_INPUT")
-                    .put("reason","시험 계획(Claude): 시험 자료 필요 — "+(missing.isEmpty()?why:String.join(", ",missing)));
+                    .put("reason","시험 계획(LLM): 시험 자료 필요 — "+(missing.isEmpty()?why:String.join(", ",missing)));
             }
             default->{}
         }

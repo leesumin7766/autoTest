@@ -12,14 +12,14 @@ import os
 import re
 from pathlib import Path
 
-import claude_models
+import llm_models
 
 CLAUDE_PROMPT_VERSION = 'claude-review-v1'
-DEFAULT_MODEL = claude_models.Opus.default_id  # 06 의 기본 등급. 등급·용도 배정은 claude_models.py
+DEFAULT_MODEL = llm_models.Opus.default_id  # 06 의 기본 모델. 모델·용도 배정은 llm_models.py
 DEFAULT_MAX_TOKENS = 16000
 # Calls above this many output tokens use the streaming endpoint (long outputs can exceed the non-streaming limit).
 STREAM_ABOVE_MAX_TOKENS = 16000
-FALLBACK_BETA = claude_models.FALLBACK_BETA
+FALLBACK_BETA = llm_models.FALLBACK_BETA
 CACHE_CONTROL = {'type': 'ephemeral', 'ttl': '1h'}
 FORBIDDEN_PARAMS = frozenset({'thinking', 'temperature', 'top_p', 'top_k', 'fallbacks', 'betas'})
 _CRITERIA_PATH = Path(__file__).with_name('defect-criteria.md')
@@ -107,7 +107,7 @@ def _mode():
 
 def _tier(use='manual-review'):
     try:
-        return claude_models.for_use(use)
+        return llm_models.for_use(use)
     except ValueError as error:
         raise ClaudeNotConfigured(str(error)) from None
 
@@ -116,9 +116,14 @@ def _model(use='manual-review'):
     return _tier(use).id
 
 
-def current_mode():
-    """'mock' or 'real' (raw value for fingerprints). Invalid values are reported by structured_call."""
-    return _mode_raw()
+def current_mode(use='manual-review'):
+    """'mock' or 'real' for Anthropic models (raw value for fingerprints), or the provider name ('ollama') for a local model,
+    which always runs for real. Invalid values are reported by structured_call."""
+    try:
+        model = llm_models.for_use(use)
+    except ValueError:
+        return _mode_raw()
+    return _mode_raw() if model.provider == 'anthropic' else model.provider
 
 
 def current_model(use='manual-review'):
@@ -208,8 +213,14 @@ def build_message_params(system_blocks, user_content, schema, effort='medium', m
     user_content = _user_blocks(user_content)
     if not isinstance(max_tokens, int) or max_tokens <= 0:
         raise ValueError('max_tokens must be a positive integer')
+    return message_params(_model(use), system_blocks, user_content, schema, effort, max_tokens)
+
+
+def message_params(model_id, system_blocks, user_content, schema, effort, max_tokens):
+    _check_schema_root(schema)
+    user_content = _user_blocks(user_content)
     return {
-        'model': _model(use),
+        'model': model_id,
         'max_tokens': max_tokens,
         'system': _system(system_blocks),
         'messages': [{'role': 'user', 'content': user_content}],
@@ -332,25 +343,19 @@ def _stream_message(client, params, options):
 
 
 def structured_call(system_blocks, user_content, schema, effort='medium', max_tokens=DEFAULT_MAX_TOKENS, use='manual-review'):
-    """Synchronous structured call. Returns {"data", "usage", "model"}; raises ClaudeError subclasses.
+    """Synchronous structured call for a use (llm_models.USES). Returns {"data", "usage", "model"}; raises ClaudeError subclasses.
 
-    max_tokens above STREAM_ABOVE_MAX_TOKENS uses the streaming endpoint; smaller values keep the plain call.
+    The model assigned to the use decides the provider: Anthropic (Haiku/Sonnet/Opus) or the local Ollama model (Qwen).
+    For Anthropic, max_tokens above STREAM_ABOVE_MAX_TOKENS uses the streaming endpoint.
     """
-    params = build_message_params(system_blocks, user_content, schema, effort, max_tokens, use)
-    # 등급마다 다른 호출 옵션(서버 측 대체 모델 등)은 등급 클래스가 정한다.
-    options = _tier(use).call_options()
-    if _mode() == 'mock':
-        result = {'data': _mock_fill(schema), 'usage': dict(_ZERO_USAGE), 'model': params['model']}
-    else:
-        client = _get_client()
-        # Beta endpoint carries the refusal fallback. Batches never use it (see submit_batch).
-        if max_tokens > STREAM_ABOVE_MAX_TOKENS:
-            message = _translate(lambda: _stream_message(client, params, options))
-        else:
-            message = _translate(lambda: client.beta.messages.create(**params, **options))
-        result = {'data': _parse_message(message, schema), 'usage': _usage(message),
-                  'model': _field(message, 'model') or params['model']}
-    log.info('claude call ok model=%s usage=%s', result['model'], result['usage'])
+    _check_schema_root(schema)
+    _system(system_blocks)
+    user_content = _user_blocks(user_content)
+    if not isinstance(max_tokens, int) or max_tokens <= 0:
+        raise ValueError('max_tokens must be a positive integer')
+    model = _tier(use)
+    result = model.structured_call(system_blocks, user_content, schema, effort, max_tokens)
+    log.info('llm call ok provider=%s model=%s usage=%s', model.provider, result['model'], result['usage'])
     return result
 
 
@@ -374,9 +379,19 @@ def _validate_batch(requests):
     return items
 
 
+def _local_model(model_id):
+    model = llm_models.resolve(model_id)
+    return model if model is not None and model.provider != 'anthropic' else None
+
+
 def submit_batch(requests):
-    """requests: [(custom_id, params)] where params come from build_message_params. Returns the batch id."""
+    """requests: [(custom_id, params)] where params come from build_message_params. Returns the batch id.
+    A local model's batch is processed inside this service (llm_providers.submit_local_batch)."""
     items = _validate_batch(requests)
+    local = _local_model(items[0][1].get('model'))
+    if local is not None:
+        import llm_providers
+        return llm_providers.submit_local_batch(local, items)
     if _mode() == 'mock':
         digest = hashlib.sha256(json.dumps(items, sort_keys=True, default=str).encode('utf-8')).hexdigest()
         batch_id = f'msgbatch_mock_{digest[:24]}'
@@ -395,6 +410,9 @@ def batch_status(batch_id):
 
 def batch_progress(batch_id):
     """{'status': processing_status, 'counts': request counts} for a batch."""
+    if str(batch_id).startswith('localbatch_'):
+        import llm_providers
+        return llm_providers.local_batch_progress(batch_id)
     if _mode() == 'mock':
         if batch_id not in _MOCK_BATCHES:
             raise ClaudeBadRequest('unknown mock batch')
@@ -441,6 +459,9 @@ def batch_results(batch_id, schemas=None):
     schemas: optional {custom_id: schema} so succeeded items get the required-field check.
     """
     schemas = schemas or {}
+    if str(batch_id).startswith('localbatch_'):
+        import llm_providers
+        return llm_providers.local_batch_results(batch_id)
     if _mode() == 'mock':
         if batch_id not in _MOCK_BATCHES:
             raise ClaudeBadRequest('unknown mock batch')

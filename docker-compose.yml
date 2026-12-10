@@ -207,12 +207,18 @@ services:
       # Claude: mock (default, no network) or real. ANTHROPIC_API_KEY is read only in real mode. CLAUDE_API_KEY in .env is accepted as the same key.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-${CLAUDE_API_KEY:-}}
       MANUAL_REVIEW_CLAUDE_MODE: ${MANUAL_REVIEW_CLAUDE_MODE:-mock}
-      # Claude 등급(haiku/sonnet/opus)·용도 배정은 manual-review-service/claude_models.py 한 곳에 있다. 비워 두면 코드 기본값.
-      CLAUDE_USE_MANUAL_REVIEW: ${CLAUDE_USE_MANUAL_REVIEW:-}
-      CLAUDE_USE_CRAWL_REVIEW: ${CLAUDE_USE_CRAWL_REVIEW:-}
-      CLAUDE_MODEL_HAIKU: ${CLAUDE_MODEL_HAIKU:-}
-      CLAUDE_MODEL_SONNET: ${CLAUDE_MODEL_SONNET:-}
-      CLAUDE_MODEL_OPUS: ${CLAUDE_MODEL_OPUS:-}
+      # LLM 모델(Claude haiku/sonnet/opus, 로컬 qwen)·용도 배정은 manual-review-service/llm_models.py 한 곳에 있다. 비워 두면 코드 기본값.
+      # 예) LLM_USE_TC_PLAN=qwen3:8b 이면 05 시험 계획을 컨테이너의 로컬 Qwen 8B 로(비용 없음). Qwen 은 버전(qwen3.8:27b·qwen3:8b·qwen3:4b)까지 구분한다.
+      # 'qwen' 만 쓰면 LLM_MODEL_QWEN(비우면 qwen3.8:27b). 예전 이름 CLAUDE_USE_* 도 받는다.
+      LLM_USE_MANUAL_REVIEW: ${LLM_USE_MANUAL_REVIEW:-}
+      LLM_USE_CRAWL_REVIEW: ${LLM_USE_CRAWL_REVIEW:-}
+      LLM_USE_TC_PLAN: ${LLM_USE_TC_PLAN:-}
+      LLM_MODEL_HAIKU: ${LLM_MODEL_HAIKU:-}
+      LLM_MODEL_SONNET: ${LLM_MODEL_SONNET:-}
+      LLM_MODEL_OPUS: ${LLM_MODEL_OPUS:-}
+      LLM_MODEL_QWEN: ${LLM_MODEL_QWEN:-}
+      LLM_QWEN_VISION: ${LLM_QWEN_VISION:-}
+      LLM_OLLAMA_URL: ${LLM_OLLAMA_URL:-}
       OCR_CPU_THREADS: "4"
       OMP_NUM_THREADS: "4"
       MKL_NUM_THREADS: "4"

@@ -43,6 +43,19 @@ class TcPlanTest(unittest.TestCase):
         self.assertEqual(answers[1]['decision'], 'NOT_APPLICABLE')
         self.assertEqual((answers[1]['steps'], answers[1]['check'], answers[1]['missing']), ([], '', []))
 
+    def test_payment_and_other_irreversible_actions_are_manual_whatever_the_model_says(self):
+        execute = {'decisions': [{'tcId': 'TC-041-001', 'decision': 'EXECUTE', 'reason': '화면에 있음', 'evidence': '', 'steps': ['결제'], 'check': 'c', 'missing': []}]}
+        for name, scenario, expected in (('추가 이용 횟수 충전 결제', '결제 수행', 'MANUAL'), ('프로필 정보 수정', '회원 탈퇴', 'MANUAL'),
+                                         ('결제 내역 조회', '결제 내역 조회', 'EXECUTE'), ('프로필 정보 수정', '수정', 'EXECUTE')):
+            request = tp.clean(body())
+            request['feature']['functionName'] = name
+            request['cases'][0]['scenario'] = scenario
+            answer = tp.decisions(request, execute)[0]
+            with self.subTest(name=name, scenario=scenario):
+                self.assertEqual(answer['decision'], expected)
+                if expected == 'MANUAL':
+                    self.assertEqual((answer['steps'], answer['guarded']), ([], True))
+
     def test_plan_uses_the_tc_plan_tier(self):
         for name in ('CLAUDE_USE_TC_PLAN', 'MANUAL_REVIEW_CLAUDE_MODE'):
             os.environ.pop(name, None)

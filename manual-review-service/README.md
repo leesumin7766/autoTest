@@ -109,8 +109,9 @@ Compose가 요구하는 S3 인증 변수와 내부 토큰도 설정되어 있어
 | `MANUAL_REVIEW_QWEN_MODEL` | `qwen3:4b` |
 | `MANUAL_REVIEW_CLAUDE_MODE` | `mock`(네트워크 미사용·가짜 응답). `real`이면 `ANTHROPIC_API_KEY` 필요, 없으면 호출 시 `CLAUDE_NOT_CONFIGURED` |
 | `ANTHROPIC_API_KEY` | `real` 모드에서만 SDK가 읽는다. 코드·이미지에 넣지 않는다 |
-| `CLAUDE_USE_MANUAL_REVIEW` / `CLAUDE_USE_CRAWL_REVIEW` | 비우면 `opus` / `haiku` (등급·배정: `claude_models.py`) |
-| `CLAUDE_MODEL_HAIKU` / `_SONNET` / `_OPUS` | 비우면 `claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-opus-5-5` |
+| `LLM_USE_MANUAL_REVIEW` / `LLM_USE_CRAWL_REVIEW` / `LLM_USE_TC_PLAN` | 비우면 `opus` / `haiku` / `opus`. Qwen 버전 이름(`qwen3.8:27b`, `qwen3:8b`, `qwen3:4b` …)이면 로컬 Ollama, `qwen` 만 쓰면 `LLM_MODEL_QWEN` (모델·배정: `llm_models.py`, 예전 이름 `CLAUDE_USE_*` 도 받음) |
+| `LLM_MODEL_HAIKU` / `_SONNET` / `_OPUS` / `_QWEN` | 비우면 `claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-opus-5-5` / `qwen3.8:27b` |
+| `LLM_OLLAMA_URL` · `LLM_QWEN_VISION` | 비우면 `OLLAMA_BASE_URL` · 버전 기본값(27b 만 이미지 입력, `true`/`false` 로 강제) |
 | `OCR_CPU_THREADS` | `4` |
 | `OMP_NUM_THREADS`, `MKL_NUM_THREADS` | Docker 이미지/Compose에서 각각 `4` |
 | `OCR_FORCE_ALL_PAGES` | `1`이면 텍스트층이 있어도 모든 페이지를 OCR. 기본 미설정이며 Compose에 노출하지 않은 진단용 옵션 |

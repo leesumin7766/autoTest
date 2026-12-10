@@ -12,7 +12,7 @@ text excerpt and a masked screenshot, and answers per item with one of a fixed s
 
 The crawler executes only these instructions, never free text, and accepts EXPECTED only when it can verify it
 (walker.js). Unknown ids are dropped; missing ones become UNKNOWN. The model tier is the 'crawl-review' use in
-claude_models.py.
+llm_models.py.
 Logs never contain screen text, prompts or responses.
 """
 import base64
