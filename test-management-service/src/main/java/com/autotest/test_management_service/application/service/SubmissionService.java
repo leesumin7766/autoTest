@@ -181,6 +181,25 @@ public class SubmissionService {
         return submissionPersistenceService.findDocumentsBySubmissionId(id);
     }
 
+    /** 08 회귀: 01 업로드와 같은 검사·저장·파서로 글자를 뽑는다. 01 문서(submission_files)에는 넣지 않는다. */
+    public record ExtractedUpload(String filename, StoredPath storedPath, String text) {}
+
+    public ExtractedUpload extractUpload(MultipartFile file) {
+        PreparedFile prepared = prepare(file);
+        StoredPath storedPath = store(file, prepared);
+        try (InputStream parserInput = fileStoragePort.load(storedPath)) {
+            String text = prepared.parser().parse(prepared.metadata(), parserInput).extractedText();
+            if (text == null || text.isBlank()) {
+                throw new IllegalArgumentException(GENERIC_FAILURE_REASON);
+            }
+            return new ExtractedUpload(prepared.originalFilename(), storedPath, text);
+        } catch (Exception extractionFailure) {
+            RuntimeException failure = new IllegalArgumentException(safeFailureReason(extractionFailure));
+            cleanupStoredFile(storedPath, failure);
+            throw failure;
+        }
+    }
+
     private PreparedFile prepare(MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new TestManagementException(DOCUMENT_EMPTY);

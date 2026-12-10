@@ -1,3 +1,4 @@
+import { RegressionPanel } from './RegressionPanel'
 import { apiFetch as fetch } from './apiFetch'
 import { ExecutorStatus } from './ExecutorStatus'
 import { Wordmark } from './Wordmark'
@@ -97,7 +98,7 @@ const upcomingPages = [
   { id: 'execution', title: '시험 실행', step: '05', description: '승인된 테스트케이스를 실행하고 실제 결과와 화면·API 증거를 기록합니다.' },
   { id: 'manual-review', title: '매뉴얼 검토', step: '06', description: '등록된 사용자 매뉴얼·제품설명서의 오탈자와 지원 종료 SW 표기를 참고 자료와 대조해 검토합니다.' },
   { id: 'defects', title: '결함 검토', step: '07', description: '결함 후보와 재현 근거를 검토하고 확정·기각·추가 시험을 기록합니다.' },
-  { id: 'reports', title: '리포트·재시험', step: '08', description: '확정 결함으로 기업용 리포트를 작성하고 패치 후 재시험 이력을 관리합니다.' },
+  { id: 'reports', title: '리포트·재시험', step: '08', description: '결함리포트(업체 응답 포함)로 결함 대장을 만들고, 패치 문서가 오면 결함 수정 여부와 새 결함 후보를 대조합니다.' },
 ]
 
 const workflowPages = [
@@ -619,6 +620,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
         </div>
         {upcomingPages.filter(item => item.id === 'defects' || item.id === 'reports').map(item => <div key={item.id} className="workflow-page" hidden={page !== item.id}>
           {!submissionId && <div className="workspace-empty"><h2>등록된 문서 세트가 없습니다</h2><p>자료 등록과 TC 시험을 먼저 진행하세요.</p></div>}
+          {submissionId && visited.has(item.id) && item.id === 'reports' && <RegressionPanel active={page === 'reports'} key={`regression:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} />}
           {submissionId && visited.has(item.id) && <ExecutionReviewPanel active={page === item.id} key={`${item.id}:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} reports={item.id === 'reports'} />}
         </div>)}
         {upcomingPages.filter(item => !['tc-generate', 'execution', 'manual-review', 'defects', 'reports'].includes(item.id)).map(item => <section key={item.id} className="workflow-page workspace-empty" hidden={page !== item.id} aria-label={item.title}>

@@ -15,7 +15,7 @@
 | 05 시험 실행 | 시험 계획 → 조작 계획 → Playwright 수행 → 코드·모델 판정(.9 기준), 선행 TC 실패 시 "시험 불가" | 계획 Claude Opus 5.5, 조작 Qwen 또는 Claude(선택), 판정 Jev 또는 Claude(선택) | 운영 |
 | 06 매뉴얼 검토 | 매뉴얼·제품설명서 결함 후보(오탈자, 참고 자료·화면·시험 결과와 다른 설명, 문서 체크리스트) | Claude Opus 5.5(배치·캐시) | 운영 |
 | 07 결함 검토 | 05 판정·06 후보 확정·기각, 수동 TC 판정 입력 | — | 미구현 |
-| 08 리포트·재시험 | 결함리포트(업체 응답 포함) 분해, 매뉴얼·제품설명서 패치 후 결함 수정 여부·새 결함 후보 대조 ([계획](docs/manual-defect/REGRESSION.md)) | Claude Opus(코드 판정 우선) | 1단계: 서비스 API만, 저장·화면·프로그램 패치 미구현 |
+| 08 리포트·재시험 | 결함리포트(업체 응답 포함) 분해, 매뉴얼·제품설명서 패치 후 결함 수정 여부·새 결함 후보 대조 ([계획](docs/manual-defect/REGRESSION.md)) | Claude Opus(코드 판정 우선) | 리포트 업로드·결함 대장·문서 패치 대조 화면(2026-12-11), 리포트 양식 확인·프로그램 패치 미구현 |
 
 - **로그인 인증:** 웹 화면은 auth-service 계정·쿠키(JWT)로 로그인합니다. 게이트웨이가 검증한 회원으로 `X-Member-Id`를 다시 넣습니다. 업무 허브 등 외부 프로그램은 사용자별 API 키(`Authorization: Bearer atk_...`)를 씁니다([허브 연동](docs/HUB_API_INTEGRATION.md)).
 - **PC 구분:** 실제 사용 서버는 메인 PC(`210.96.71.206`, 운영 Compose 프로젝트 `autotest-prodverify`, 배포 기록은 [매뉴얼 결함 계획](docs/manual-defect/PLAN.md#배포-기록))입니다. 개발 PC(DESKTOP-JA2IHD6)의 운영 구성(`autotest` 프로젝트, `https://localhost:18443`)은 2026-12-11 이 브랜치(`feat/claude-unified-execution`)로 다시 빌드했습니다(로그인 인증 포함, 계획 모델 `ollama`, `manual-review` 프로필은 켜지 않아 06 매뉴얼 검토는 없음). 되돌리기: 이전 이미지 태그 `*:prod-before-20261211`, DB 백업 `backups/autotest-before-claude-unified-20261211-002736.dump`. 두 PC 모두 `.env`의 `COMPOSE_FILE=docker-compose.yml;docker-compose.prod.yml` 때문에 `docker compose up -d --build`가 그 PC의 운영 서버를 다시 만듭니다. 브랜치 작업을 확인할 때 그대로 실행하지 마세요.
@@ -222,7 +222,7 @@ Gateway의 /api/submissions/**와 /api/crawl-agents/**는 TMS로 연결됩니다
 ```text
 frontend/                      단계별 UI, 연결 팝업, 실행 결과
 test-management-service/       Java 업무 API·저장·실행 워커
-  src/main/resources/db/migration/  Flyway V1~V35
+  src/main/resources/db/migration/  Flyway V1~V36
   src/main/resources/tc-templates/  버전 관리 시험 기준
 ai-service/                    FastAPI, Jev, Ollama/Claude, 생성·조작 계획·판정
 manual-review-service/         FastAPI, Claude(llm_models.py), 06 검토·05 시험 계획·OCR
@@ -234,7 +234,7 @@ db/, common-lib/               PostgreSQL 이미지·Java 공통 모듈
 sample/, scripts/, output/, docs/   원본·검증·기록·상세 계약
 ```
 
-주요 영속 데이터는 submissions/submission_files, submission_ai_deliveries, product_description_jobs, tc_generation_jobs, playwright_crawl_setups, playwright_crawl_jobs, functional_menu_jobs, menu_tc_sets, test_execution_runs/evidence, submission_workspaces입니다. V21은 메뉴 TC, V22는 업로드 메뉴, V23~V25는 실행·증거, V26은 작업 이름·마지막 탭, V31~V35는 문서 페이지 추출·시험 세트 요약·결함 검토·브라우저 확인 기록·TC 시험 계획입니다. 과거 메모리 TC 저장소와 현재 영속 생성 결과를 혼동하지 않습니다. Hibernate는 ddl-auto=validate이며 기존 Flyway 파일을 수정하지 않습니다.
+주요 영속 데이터는 submissions/submission_files, submission_ai_deliveries, product_description_jobs, tc_generation_jobs, playwright_crawl_setups, playwright_crawl_jobs, functional_menu_jobs, menu_tc_sets, test_execution_runs/evidence, submission_workspaces입니다. V21은 메뉴 TC, V22는 업로드 메뉴, V23~V25는 실행·증거, V26은 작업 이름·마지막 탭, V31~V35는 문서 페이지 추출·시험 세트 요약·결함 검토·브라우저 확인 기록·TC 시험 계획, V36은 08 회귀(결함 대장·패치 판·대조)입니다. 과거 메모리 TC 저장소와 현재 영속 생성 결과를 혼동하지 않습니다. Hibernate는 ddl-auto=validate이며 기존 Flyway 파일을 수정하지 않습니다.
 
 ## 주요 API
 
@@ -419,7 +419,7 @@ AI·crawler 테스트는 조작 실패·범위·취소·낮은 confidence를, DB
 
 2026-12-11 기준:
 
-1. **08 회귀 2단계:** 결함 대장·산출물 버전 저장(TMS)과 08 화면, 결함리포트 파일 추출(양식 샘플 필요). 이후 프로그램 패치 대조. 07은 보류.
+1. **08 회귀:** 결함리포트 양식 샘플로 분해 확인, 다음 차수 리포트 내보내기, 이후 프로그램 패치 대조. 07은 보류.
 1. **07 결함 검토·08 리포트 화면:** 05 판정과 06 후보를 한곳에서 확정·기각하고 수동 TC 판정을 입력. 현재는 05 화면 안의 판정 검토와 Markdown 보고서 초안만 있습니다.
 2. **05 Claude 실행 실측:** 실제 제품 TC로 Qwen·Claude 계획과 Jev·Claude 판정 비교, 단계 조작 모델(Haiku)의 시간·비용 측정. 실제 제품 화면을 외부로 보내는 범위는 회사 정책 확인 후.
 3. **실행 단위 중단:** Claude 크레딧 부족·키 거부가 나면 TMS 워커가 남은 기능을 돌리지 않고 실행을 멈추기.

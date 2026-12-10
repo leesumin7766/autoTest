@@ -343,3 +343,20 @@
 .manual-review-checklist-table q { display: block; }
 .manual-review-checklist-table .checklist-not_provided td:nth-child(3) { color: #b42318; font-weight: 600; }
 .manual-review-checklist-table .checklist-provided td:nth-child(3) { color: #067647; }
+
+/* 08 회귀 시험 */
+.regression-panel { display: grid; gap: 18px; margin-bottom: 24px; }
+.regression-head p { margin: 4px 0; }
+.regression-block { display: grid; gap: 8px; }
+.regression-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.regression-hint { color: rgba(127,127,127,.95); font-size: .9em; }
+.regression-table { width: 100%; border-collapse: collapse; font-size: .92em; }
+.regression-table th, .regression-table td { border-top: 1px solid rgba(127,127,127,.25); padding: 6px 8px; text-align: left; vertical-align: top; }
+.regression-table tr.selected { background: rgba(127,127,127,.08); }
+.regression-table input, .regression-table textarea, .regression-table select { width: 100%; box-sizing: border-box; font: inherit; }
+.regression-table q { display: block; }
+.regression-edit, .regression-result { display: grid; gap: 8px; }
+.regression-verdict { font-weight: 600; }
+.verdict-fixed { color: #067647; }
+.verdict-not_fixed { color: #b42318; }
+.verdict-partial { color: #b54708; }
