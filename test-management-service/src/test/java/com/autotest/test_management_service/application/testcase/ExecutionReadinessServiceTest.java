@@ -47,6 +47,15 @@ class ExecutionReadinessServiceTest {
             ai.set("{\"protocolVersion\":\"tc-execution-v2\",\"plannerAvailable\":true,\"judgeConfigured\":true,\"specificationVersions\":[\"execution-spec-v2-read\"]}");
             var withSpec=new ExecutionReadinessService(new ObjectMapper(),url,url,"test-token");
             assertDoesNotThrow(()->withSpec.requireSpecifications(snapshot));
+            assertEquals("Jev",withSpec.status().path("judge").asText());
+            assertFalse(withSpec.status().has("stepModel"));
+            ai.set("{\"protocolVersion\":\"tc-execution-v2\",\"planner\":\"claude\",\"model\":\"claude-opus-5-5\",\"stepModel\":\"claude-haiku-5-5\",\"plannerAvailable\":false,\"judge\":\"claude\",\"judgeConfigured\":false}");
+            var claude=new ExecutionReadinessService(new ObjectMapper(),url,url,"test-token");
+            var status=claude.status();
+            assertEquals("Claude",status.path("judge").asText());
+            assertEquals("claude-haiku-5-5",status.path("stepModel").asText());
+            assertTrue(status.path("readinessIssues").get(0).path("message").asText().contains("ANTHROPIC_API_KEY"));
+            assertTrue(status.path("readinessIssues").get(1).path("message").asText().startsWith("Claude 판정"));
         }finally{server.stop(0);}
     }
 }

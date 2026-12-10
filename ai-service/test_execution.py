@@ -7,7 +7,7 @@ import time
 from typing import Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from product_description.api import require_internal_token
 from execution_evidence import Condition, assess, gate, semantic_requirement
 from execution_contract import compiled_conditions, prerequisites, navigation_record, performed_test, requirements, planner_history
@@ -119,9 +119,26 @@ async def plan_with_qwen(payload):
                     value = ' '.join(words[start:start+size])
                     if len(value) >= 2 and value in text: values.add(value)
         schema['$defs']['Condition']['properties']['expected']['enum'] = [expected, *sorted(values-{expected})[:199]]
-    content = await execution_llm.structured_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), schema, timeout=600,
-        ollama_options={'temperature': 0, 'num_ctx': 8192, 'num_predict': 1000})
-    return Plan.model_validate_json(content)
+    async def ask(model_name=None, effort=None):
+        content = await execution_llm.structured_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), schema, timeout=600,
+            ollama_options={'temperature': 0, 'num_ctx': 8192, 'num_predict': 1000}, model_name=model_name, effort=effort)
+        return Plan.model_validate_json(content)
+    step = execution_llm.step_model()
+    if step and not needs_lead_planner(payload):
+        try:
+            plan = await ask(step, os.getenv('EXECUTION_CLAUDE_STEP_EFFORT', 'medium'))
+        except ValidationError:
+            plan = None
+        # The step model never stops a TC on its own: NEEDS_INPUT or an invalid answer goes to the lead model.
+        if plan is not None and plan.decision != 'NEEDS_INPUT':
+            return plan
+    return await ask()
+
+def needs_lead_planner(payload):
+    """Lead model when there is no prepared test plan to follow or the previous plan was rejected."""
+    progress = payload.get('executionProgress') or {}
+    steps = ((payload['cases'][0].get('executionPlan') or {}).get('testPlan') or {}).get('steps')
+    return bool(progress.get('feedback')) or not steps
 
 def judgments(cases, answers, evidence_ids, assessments=None, judge_name='JEV'):
     output = []
@@ -166,7 +183,13 @@ def pending(cases, code, state='ERROR'):
               'EXECUTION_PLANNER_TRUNCATED':'계획 모델 응답이 길이 한도에서 잘려 시험을 진행하지 않았습니다.',
               'EXECUTION_JUDGE_NOT_CONFIGURED':'Claude 판정을 선택했지만 API 키가 설정되지 않았습니다.',
               'EXECUTION_JUDGE_REFUSED':'판정 모델이 요청을 거절해 판정하지 않았습니다.',
-              'EXECUTION_JUDGE_TRUNCATED':'판정 모델 응답이 길이 한도에서 잘려 판정하지 않았습니다.'}
+              'EXECUTION_JUDGE_TRUNCATED':'판정 모델 응답이 길이 한도에서 잘려 판정하지 않았습니다.',
+              'EXECUTION_CLAUDE_CREDIT_EXHAUSTED':'Claude API 크레딧이 부족해 이후 TC를 진행하지 않았습니다. 크레딧을 충전한 뒤 이어서 실행하세요.',
+              'EXECUTION_CLAUDE_AUTH':'Claude API 키가 거부되었습니다. 키와 권한을 확인한 뒤 이어서 실행하세요.',
+              'EXECUTION_CLAUDE_RATE_LIMIT':'Claude API 요청 한도에 걸렸습니다. 잠시 뒤 이어서 실행하세요.',
+              'EXECUTION_CLAUDE_UNAVAILABLE':'Claude API에 연결하지 못했거나 서버 오류가 났습니다. 잠시 뒤 이어서 실행하세요.',
+              'EXECUTION_CLAUDE_INPUT_TOO_LARGE':'Claude에 보낼 화면·문서 내용이 너무 깁니다.',
+              'EXECUTION_CLAUDE_BAD_REQUEST':'Claude API가 요청 형식을 거부했습니다. 모델 이름과 설정을 확인하세요.'}
     return [{'caseId': tc['id'], 'executionStatus': state, 'judgmentStatus': 'NOT_EXECUTED', 'result': None, 'reasonCode':code if code.startswith('EXECUTION_') else 'EXECUTION_PREREQUISITE_REQUIRED', 'reason': messages.get(code,code), 'evidenceIds': []} for tc in cases]
 
 def resolve_judges(judge=None, shadow_judge=None):
@@ -337,7 +360,9 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
                             for record in batch['records']:record['observedChanges']=record.get('observedChanges','')[:1500]
                         plan = await asyncio.wait_for(planner({'featurePath': request.featurePath, 'cases': [compact_case(tc) for tc in request.cases], 'requirements':requirements(tc), 'executionProgress':{'profile':execution_profile,'testActionPerformed':performed_test(evidence,tc),'feedback':feedback},'documents': [{**d,'text':d.get('text','')[:1500]} for d in request.documents[:3]],
                             'notes': request.notes[:1500], 'allowMutation': request.allowMutation, 'observation': compact_observation, 'previousActions':history}),timeout=min(300,remaining))
-                saved=plan.model_dump();saved['planner']=origin;plans.append(saved)
+                saved=plan.model_dump();saved['planner']=origin
+                if origin==execution_llm.label() and (call:=execution_llm.last_call('planner')):saved['model']=call['model']
+                plans.append(saved)
                 traces.append(public_trace(plan,observation,round_number+1,origin))
                 await active()  # Fence cancellation after inference and before any browser action.
                 await progress('PLANNING',round_number+1)
@@ -431,7 +456,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
                         if literal and not conflict:
                             for condition in assessment['conditions']:
                                 condition['outcome']='PASS' if condition['expected'] in observation.get('mainText','') else 'FAIL'
-                            item.update(result=literal,executionStatus='COMPLETED',judgmentStatus='COMPLETED',judgedBy='CODE_LITERAL_ASSERTION',confidence=1.0,defectCandidate=literal=='F',conditionAssessments=assessment['conditions'],reason='대상 본문과 수행 증거에 대해 TC의 모든 명시적 기대 문구를 직접 대조했습니다. Jev 원응답은 별도 보존됩니다.')
+                            item.update(result=literal,executionStatus='COMPLETED',judgmentStatus='COMPLETED',judgedBy='CODE_LITERAL_ASSERTION',confidence=1.0,defectCandidate=literal=='F',conditionAssessments=assessment['conditions'],reason=f"대상 본문과 수행 증거에 대해 TC의 모든 명시적 기대 문구를 직접 대조했습니다. {'Claude' if judge_name=='CLAUDE' else 'Jev'} 원응답은 별도 보존됩니다.")
                     return {'items':items, 'evidence': evidence, 'plans': plans}
                 if not plan.actions:
                     key=loop_key([],observation)
@@ -456,6 +481,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
 async def execute_feature(request, planner=plan_with_qwen, judge=None, transport=None, check_active=True, selector=select_with_qwen, shadow_judge=None):
     combined={'items':[],'evidence':[],'plans':[]}
     for index,tc in enumerate(request.cases):
+        calls=execution_llm.start_usage()
         isolated=request.model_copy(update={'cases':[tc]})
         prepared_read, missing_bindings = prepare_read(tc, request.featurePath, request.navigationHints, request.targetUrl)
         result=None
@@ -476,7 +502,14 @@ async def execute_feature(request, planner=plan_with_qwen, judge=None, transport
             item['evidenceIds']=[prefix+value for value in item.get('evidenceIds',[])]
             for condition in item.get('conditionAssessments',[]):condition['evidenceIds']=[prefix+value for value in condition.get('evidenceIds',[])]
         for plan in result['plans']:plan['caseId']=tc['id']
+        usage=execution_llm.usage_summary(calls)
+        if usage:
+            for item in result['items']:item['llmUsage']=usage
         for key in combined:combined[key].extend(result[key])
+        fatal=next((item['reasonCode'] for item in result['items'] if item.get('reasonCode') in execution_llm.FATAL_CODES),None)
+        if fatal:
+            # Every following call would fail the same way; leave the rest resumable instead of spending calls.
+            combined['items'].extend(pending(request.cases[index+1:],fatal));break
         if any(item.get('reason')=='EXECUTION_CANCELED' for item in result['items']):
             combined['items'].extend(pending(request.cases[index+1:],'EXECUTION_CANCELED'));break
     if request.initialEntry and (any(e.get('kind')=='BROWSER_OBSERVATION' for e in combined['evidence']) or any(item.get('executionStatus')=='ERROR' for item in combined['items'])):
@@ -502,4 +535,4 @@ async def capabilities():
                 available = any(item.get('name') == model or item.get('model') == model for item in response.json().get('models',[]))
         except (httpx.HTTPError,ValueError):
             pass
-    return {'protocolVersion':'tc-execution-v2','specificationVersions':['execution-spec-v1',READ_SPEC_VERSION],'planner': planner, 'model': model, 'plannerAvailable':available, 'judge': judge, 'judgeConfigured': execution_judge.judge_configured(judge), 'judgeShadow': execution_judge.shadow_provider(), 'externalLlm': planner == 'claude' or 'claude' in (judge, execution_judge.shadow_provider())}
+    return {'protocolVersion':'tc-execution-v2','specificationVersions':['execution-spec-v1',READ_SPEC_VERSION],'planner': planner, 'model': model, 'stepModel': execution_llm.step_model() or None, 'plannerAvailable':available, 'judge': judge, 'judgeConfigured': execution_judge.judge_configured(judge), 'judgeShadow': execution_judge.shadow_provider(), 'externalLlm': planner == 'claude' or 'claude' in (judge, execution_judge.shadow_provider())}

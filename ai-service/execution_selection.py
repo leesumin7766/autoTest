@@ -25,7 +25,7 @@ SELECTION_INSTRUCTIONS = (
 
 async def select_with_qwen(payload):
     content = await execution_llm.structured_json(SELECTION_INSTRUCTIONS, json.dumps(payload, ensure_ascii=False),
-        Selection.model_json_schema(), timeout=120, ollama_options={'temperature': 0, 'num_ctx': 4096, 'num_predict': 300})
+        Selection.model_json_schema(), timeout=120, ollama_options={'temperature': 0, 'num_ctx': 4096, 'num_predict': 300}, purpose='selection')
     return Selection.model_validate_json(content)
 
 

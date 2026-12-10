@@ -191,3 +191,25 @@ Anthropic 공시 단가(100만 토큰당, 2026-11 기준)와 가정에 의한 �
 - 재실행: `ai-service/verify_execution_claude.py --claude-judge`(`EVAL_REPEAT`로 반복).
 
 판정 정책 결정(2026-12-05, 사용자): 확정 조건은 **결정 판정자 하나의 신뢰도 .9 기준만** 쓴다. 두 판정자의 일치나 근거 인용을 확정 조건으로 추가하지 않는다. 비교 판정(`shadowJudgment`)은 기록·검토용이며 결과를 바꾸지 않는다. 같은 실수를 두 판정자가 함께 하는 경우의 오판 위험을 피하기 위한 선택이며, 그 대가로 위 합성 결과처럼 맞는 답의 일부가 미판정으로 남는 것을 받아들인다.
+
+### manual-defect-claude 병합과 3단계 일부 (2026-12-11, 코드 반영·실 API 미검증)
+
+병합: 원격 `manual-defect-claude`(매뉴얼 결함 검토, 05 시험 계획 `tc_plan.py`, 선행 TC 실패 시 `BLOCKED`, 로그인 인증)를 이 작업에 합쳤다. 충돌은 `test_execution.py`(원격의 `executionPlan.testPlan` 지시문·`EXECUTION_SESSION_EXPIRED` 수용, `compact_case`는 `execution_judge` 쪽 유지)와 `TestExecutionPanel.tsx`(BLOCKED 필터와 Claude 계획 표시 함께 유지)에서 해결했다. `ANTHROPIC_API_KEY`는 두 서비스가 같은 키를 쓴다(ai-service도 `CLAUDE_API_KEY`를 같은 값으로 받음).
+
+원격 브랜치는 05 시험 계획(Opus, 기능 단위, 수집 화면·스크린샷 사용)을 이미 만들고 그 절차(`steps`·`check`)를 실행기에 넘긴다. 이 문서의 "Opus가 TC별 계획, 하위 모델이 조작"의 계획 절반이 이것으로 채워졌으므로, 실행 쪽은 그 절차를 따르는 조작 모델만 나누면 된다.
+
+개선:
+
+- **단계 조작 모델(3단계 일부, 선택):** `EXECUTION_CLAUDE_STEP_MODEL`(예: `claude-haiku-5-5`, 비우면 꺼짐)을 넣으면, 준비된 시험 계획 절차가 있고 직전 계획이 거절되지 않은 라운드는 이 모델이 계획한다(`EXECUTION_CLAUDE_STEP_EFFORT`, 기본 `medium`). 계획 절차가 없거나, 직전 계획이 거절됐거나, 단계 모델이 `NEEDS_INPUT`·잘못된 답을 내면 주 모델(`EXECUTION_CLAUDE_MODEL`)이 다시 계획한다. 단계 모델은 혼자 TC를 멈추지 못한다. 계획 기록에 실제 모델(`plans[].model`)이 남는다.
+- **Haiku 대체 모델 오류 수정:** Haiku 5.5는 서버측 대체 모델이 없어 `fallbacks`를 보내면 400이다. Haiku 모델이면 보내지 않는다(이전에는 `EXECUTION_CLAUDE_MODEL`을 Haiku로 바꾸면 모든 호출이 실패했다).
+- **Claude 오류 구분:** SDK 오류를 `EXECUTION_CLAUDE_CREDIT_EXHAUSTED`·`_AUTH`·`_RATE_LIMIT`·`_UNAVAILABLE`·`_INPUT_TOO_LARGE`·`_BAD_REQUEST`로 바꿔 한국어 사유와 함께 남긴다(이전에는 모두 `EXECUTION_PROVIDER_OR_BROWSER_ERROR`). 공급자 응답 본문은 저장하지 않는다.
+- **치명 오류 시 기능 내 중단:** 크레딧 부족·키 거부·키 미설정이면 같은 기능의 남은 TC는 호출 없이 같은 코드의 `ERROR`(이어서 실행 가능)로 남긴다. 요청 한도·일시 장애는 중단하지 않는다. 실행기(TMS 워커)는 다음 기능으로 계속 넘어가므로 기능마다 첫 호출 1회는 실패한다 — 실행 단위 중단은 후속 과제.
+- **TC별 사용량·추정 비용:** 계획·선택·최초 진입·로그인·판정(비교 판정 포함) 호출의 토큰을 TC마다 `llmUsage`로 기록하고 가격표(Opus 5.5 $4/$20, Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50, 캐시 읽기·쓰기 반영)로 추정 비용을 계산한다. 가격 미등록 모델이면 비용은 `null`. 실행 화면에 TC별 사용량과 실행 합계 추정 비용을 보인다.
+- **화면 표기:** 계획·판정 모델 이름을 설정대로 표시(Jev/Qwen 고정 문구 제거), 비교 판정(`shadowJudgment`)을 실행 상세에 "결과에 반영 안 함"으로 표시. TMS 준비 상태가 판정자 이름·단계 모델·Claude 키 누락 안내를 낸다.
+- 검사: `test_execution_claude_ops.py` 12건(단계/주 모델 선택·승격, Haiku 요청 형태, SDK 오류 코드, 치명 오류 중단과 비치명 계속, TC별 사용량·비용). ai-service 174건, manual-review-service 131건, 프론트 타입 검사, TMS `ExecutionReadinessServiceTest` 등 통과(Windows 로컬; Docker 엔진이 꺼져 있어 컨테이너 검사는 하지 않음).
+
+남은 것:
+
+- 단계 모델 실측: 합성 5건에서 Opus 단독 대비 시간·비용·반복 조작·미판정 비율 비교(Docker 필요).
+- 실행 단위 중단: 치명 오류 코드가 나오면 TMS 워커가 남은 기능을 돌리지 않고 실행을 멈추게 한다.
+- 두 서비스의 Claude 설정 통일: manual-review는 `LLM_USE_<용도>`/`llm_models.py`, 실행은 `EXECUTION_CLAUDE_*`. SDK 버전도 1.17/2.17로 다르다.

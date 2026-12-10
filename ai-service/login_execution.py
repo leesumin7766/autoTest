@@ -18,7 +18,7 @@ SAVED_LOGIN_INSTRUCTIONS='Plan one NORMAL LOGIN test using only a saved test acc
 async def plan_saved_login(state):
     schema={'type':'object','properties':{'action':{'type':'string','enum':['LOGIN_SAVED_ACCOUNT','NEEDS_INPUT']}},'required':['action'],'additionalProperties':False}
     content=await execution_llm.structured_json(SAVED_LOGIN_INSTRUCTIONS,json.dumps(state,ensure_ascii=False),schema,timeout=300,
-        ollama_options={'temperature':0,'num_ctx':2048,'num_predict':40},keep_alive='15m')
+        ollama_options={'temperature':0,'num_ctx':2048,'num_predict':40},keep_alive='15m',purpose='saved-login')
     action=json.loads(content).get('action')
     if action not in {'LOGIN_SAVED_ACCOUNT','NEEDS_INPUT'}:raise RuntimeError('EXECUTION_LOGIN_PLAN_INVALID')
     return action
