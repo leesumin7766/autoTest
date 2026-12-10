@@ -24,6 +24,7 @@ import claude_client as cc
 import defect_review
 import crawl_review
 import tc_plan
+import regression
 import llm_models
 from review import review_blocks, lifecycle_check, load_catalog, ReviewFailure
 from tasks import TaskRuntime, Cancelled, Busy
@@ -504,6 +505,28 @@ def tc_plan_call(body: dict):
         raise HTTPException(422, str(error))
     except cc.ClaudeError as error:
         raise HTTPException(503, error.code)
+
+
+@app.post('/regression/reports', dependencies=[Depends(internal)])
+def regression_report(body: dict):
+    """08 회귀: 결함리포트(업체 응답 포함)를 결함 단위로 나눈다. 저장은 호출한 쪽(TMS)이 한다."""
+    try:
+        return regression.parse_report(body)
+    except regression.RegressionInputError as error:
+        raise HTTPException(422, str(error))
+    except cc.ClaudeError as error:
+        raise HTTPException(CLAUDE_STATUS.get(error.code, 503), error.code)
+
+
+@app.post('/regression/document-checks', dependencies=[Depends(internal)])
+def regression_document_check(body: dict):
+    """08 회귀: 매뉴얼·제품설명서 새 판과 결함 대장을 대조한다(코드 우선, 남은 것만 Claude)."""
+    try:
+        return regression.check_document(body)
+    except regression.RegressionInputError as error:
+        raise HTTPException(422, str(error))
+    except cc.ClaudeError as error:
+        raise HTTPException(CLAUDE_STATUS.get(error.code, 503), error.code)
 
 
 @app.get('/llm-models', dependencies=[Depends(internal)])

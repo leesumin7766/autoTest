@@ -139,6 +139,7 @@ USES = {
     'manual-review': 'opus',   # 06 매뉴얼·제품설명서 검토
     'crawl-review': 'haiku',   # 02 화면 수집 중 수집기가 판단 못 한 항목 검토
     'tc-plan': 'opus',         # 05 시험 계획: TC마다 실행·해당 없음·자료 필요·수동과 구체 절차
+    'regression': 'opus',      # 08 회귀: 결함리포트 분해, 문서 패치 후 결함 수정 여부·새 결함 후보
 }
 
 
