@@ -18,7 +18,7 @@
 | 08 리포트·재시험 | 기업용 리포트, 패치 후 재시험 | — | 미구현 |
 
 - **로그인 인증:** 웹 화면은 auth-service 계정·쿠키(JWT)로 로그인합니다. 게이트웨이가 검증한 회원으로 `X-Member-Id`를 다시 넣습니다. 업무 허브 등 외부 프로그램은 사용자별 API 키(`Authorization: Bearer atk_...`)를 씁니다([허브 연동](docs/HUB_API_INTEGRATION.md)).
-- **PC 구분:** 실제 사용 서버는 메인 PC(`210.96.71.206`, 운영 Compose 프로젝트 `autotest-prodverify`, 배포 기록은 [매뉴얼 결함 계획](docs/manual-defect/PLAN.md#배포-기록))입니다. 개발 PC(DESKTOP-JA2IHD6)에도 운영 구성(`autotest` 프로젝트, `https://localhost:18443`)이 있지만 2026-11 중순 이미지라 로그인 인증·06 매뉴얼 검토가 없습니다. 두 PC 모두 `.env`의 `COMPOSE_FILE=docker-compose.yml;docker-compose.prod.yml` 때문에 `docker compose up -d --build`가 그 PC의 운영 서버를 다시 만듭니다. 브랜치 작업을 확인할 때 그대로 실행하지 마세요.
+- **PC 구분:** 실제 사용 서버는 메인 PC(`210.96.71.206`, 운영 Compose 프로젝트 `autotest-prodverify`, 배포 기록은 [매뉴얼 결함 계획](docs/manual-defect/PLAN.md#배포-기록))입니다. 개발 PC(DESKTOP-JA2IHD6)의 운영 구성(`autotest` 프로젝트, `https://localhost:18443`)은 2026-12-11 이 브랜치(`feat/claude-unified-execution`)로 다시 빌드했습니다(로그인 인증 포함, 계획 모델 `ollama`, `manual-review` 프로필은 켜지 않아 06 매뉴얼 검토는 없음). 되돌리기: 이전 이미지 태그 `*:prod-before-20261211`, DB 백업 `backups/autotest-before-claude-unified-20261211-002736.dump`. 두 PC 모두 `.env`의 `COMPOSE_FILE=docker-compose.yml;docker-compose.prod.yml` 때문에 `docker compose up -d --build`가 그 PC의 운영 서버를 다시 만듭니다. 브랜치 작업을 확인할 때 그대로 실행하지 마세요.
 - **외부 전송:** 06 매뉴얼 검토, 02 수집 검토, 05 시험 계획은 Claude API로 문서·화면 내용을 보냅니다(2026-12-07 결정). 05의 조작 계획·판정을 Claude로 바꾸는 것은 환경변수로 켜는 선택이며 기본은 로컬 Qwen·Jev입니다. 비밀번호는 어떤 모델에도 보내지 않습니다.
 
 ### 05 시험 실행의 Claude 선택 (브랜치 `feat/claude-unified-execution`)
@@ -48,7 +48,7 @@ npm --prefix frontend run dev:local-prod
 ```
 
 - 주소: `http://localhost:5173` (5173이 쓰이고 있으면 `.claude/launch.json`의 `autotest-frontend-5174`). 운영 계정으로 로그인합니다.
-- 선행 조건: Docker Desktop이 켜져 있고 운영 컨테이너(caddy·gateway·TMS 등)가 떠 있어야 합니다. 현재 화면은 로그인(`/api/auth/me`)이 필요하므로 **백엔드가 로그인 인증을 포함한 버전이어야** 합니다. 개발 PC의 기존 운영 이미지로는 로그인 확인에서 멈춥니다.
+- 선행 조건: Docker Desktop이 켜져 있고 운영 컨테이너(caddy·gateway·TMS 등)가 떠 있어야 합니다. 현재 화면은 로그인(`/api/auth/me`)이 필요하므로 **백엔드가 로그인 인증을 포함한 버전이어야** 합니다. 개발 PC 관리자 계정은 `.runtime/test-admin-login.txt`(git 제외)에 있습니다.
 - Docker Desktop을 막 켠 뒤 18443이 열리지 않으면 `docker restart autotest-caddy-1`로 포트 연결을 다시 잡습니다.
 - 백엔드(ai-service·TMS 등) 변경은 이 방식으로 반영되지 않습니다. 백엔드를 확인하려면 운영과 다른 Compose 프로젝트 이름·포트의 격리 구성을 쓰거나 일회용 컨테이너로 테스트합니다(`node scripts/run-all-tests.mjs`).
 
