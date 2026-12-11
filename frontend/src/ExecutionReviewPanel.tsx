@@ -8,7 +8,7 @@ export function ExecutionReviewPanel({ submissionId, memberId, reports = false, 
   const [view, setView] = useState<View>({ run: null, history: [], executorConnected: false, judgeConnected: false })
   const [selectedRun, setSelectedRun] = useState(''), [selected, setSelected] = useState<Set<string>>(new Set())
   const [detail, setDetail] = useState<Item | null>(null), [verdict, setVerdict] = useState('UNJUDGED'), [reason, setReason] = useState(''), [disposition, setDisposition] = useState('PENDING')
-  const [version, setVersion] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
+  const [version, setVersion] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [loadFailed, setLoadFailed] = useState(false), [notice, setNotice] = useState('')
   const [page, setPage] = useState(0), [manualOnly, setManualOnly] = useState(false)
   const base = `/api/submissions/${submissionId}/executions`
   const request = useCallback(async (path: string, options: RequestInit = {}) => {
@@ -19,10 +19,11 @@ export function ExecutionReviewPanel({ submissionId, memberId, reports = false, 
   }, [memberId])
   const load = useCallback(async (signal?: AbortSignal) => {
     const next: View = await request(`${base}${selectedRun ? `?run=${selectedRun}` : ''}`, { signal })
-    if (!signal?.aborted) { setView(next); setVersion(next.run?.snapshot.productVersion || ''); setPage(0); setSelected(new Set()); setDetail(null); setError('') }
+    if (!signal?.aborted) { setView(next); setVersion(next.run?.snapshot.productVersion || ''); setPage(0); setSelected(new Set()); setDetail(null); setError(''); setLoadFailed(false) }
   }, [base, request, selectedRun])
-  useEffect(() => { if (!active || (detail && reason.trim())) return; const controller = new AbortController(); void load(controller.signal).catch(e => { if (!controller.signal.aborted) setError(e.message) }); return () => controller.abort() }, [load, active])
-  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); try { await work() } catch (e) { setError(e instanceof Error ? e.message : '요청 실패') } finally { setBusy(false) } }
+  useEffect(() => { if (!active || (detail && reason.trim())) return; const controller = new AbortController(); void load(controller.signal).catch(e => { if (!controller.signal.aborted) { setError(e.message); setLoadFailed(true) } }); return () => controller.abort() }, [load, active])
+  const retry = () => void action(async () => { try { await load() } catch (e) { setLoadFailed(true); throw e } })
+  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); setLoadFailed(false); try { await work() } catch (e) { setError(e instanceof Error ? e.message : '요청 실패') } finally { setBusy(false) } }
   const run = view.run, closed = !!run && !['PREPARED', 'WAITING_EXECUTOR', 'RUNNING'].includes(run.status)
   const manualOpen = (run?.snapshot.items || []).filter(item => item.executionStatus === 'MANUAL' && !item.result).length
   const items = (run?.snapshot.items || []).filter(item => reports || item.result === 'F' || item.defectCandidate || item.judgmentStatus === 'NEEDS_REVIEW' || item.result === null)
@@ -36,10 +37,10 @@ export function ExecutionReviewPanel({ submissionId, memberId, reports = false, 
     const url = URL.createObjectURL(await response.blob()), link = document.createElement('a'); link.href = url; link.download = `${run!.snapshot.productName}-시험보고서-초안.md`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
   })
   return <section className="menu-tc-panel execution-panel" aria-label={reports ? '리포트·재시험 관리' : '결함·판정 검토'}>
-    <div className="section-heading"><h2>{reports ? '리포트·재시험' : '결함·판정 검토'}</h2><button className="quiet-button" disabled={busy} onClick={() => void action(() => load())}>검토 정보 새로고침</button></div>
+    <div className="section-heading"><h2>{reports ? '리포트·재시험' : '결함·판정 검토'}</h2></div>
     <p>자동 판정과 사용자 판정을 구분해 보존합니다. 이전 실패 후 성공은 이전 실행과 함께 검토하세요. 보고서는 확정 전 초안입니다.</p>
     {evidenceLoading && <p role="status">수행 증거를 불러오는 중…</p>}{evidenceError && <p role="alert">{evidenceError}</p>}
-    {error && <p role="alert" className="error-copy">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {error && <p role="alert" className="error-copy">{error}{loadFailed && <button type="button" className="text-button retry-button" onClick={retry}>다시 시도</button>}</p>}{notice && <p role="status">{notice}</p>}
     <label className="tc-field">검토할 실행<select value={selectedRun || run?.runId || ''} disabled={busy} onChange={e => { setDetail(null); setReason(''); setSelectedRun(e.target.value) }}><option value="" disabled>실행 이력 없음</option>{view.history.map(entry => <option key={entry.runId} value={entry.runId}>{new Date(entry.createdAt).toLocaleString('ko-KR')} · {entry.status} · {entry.runId.slice(0, 8)}</option>)}</select></label>
     {run && <><p>{run.snapshot.productName} · {run.snapshot.productVersion || '버전 미입력'} · {run.status} · P {run.passCount || 0} / F {run.failCount || 0} / N/A {run.naCount || 0} / 미판정 {run.unjudgedCount ?? 0}</p>
       <label className="tc-field">재시험 제품·패치 버전<input value={version} maxLength={120} onChange={e => setVersion(e.target.value)} /></label>

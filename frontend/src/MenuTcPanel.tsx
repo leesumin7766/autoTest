@@ -40,7 +40,7 @@ export function MenuTcPanel({ submissionId, memberId, active = true, onGenerated
   const tcVersion = useRef('')
   useEffect(() => { tcVersion.current = view.set?.setId || '' }, [view.set?.setId])
   const [uploadedFile, setUploadedFile] = useState('')
-  const [tcAvailable, setTcAvailable] = useState(false)
+  const [tcAvailable, setTcAvailable] = useState(false), [loadFailed, setLoadFailed] = useState(false)
   const base = `/api/submissions/${submissionId}/menu-test-cases`
   const request = useCallback(async (url: string, options: RequestInit = {}) => {
     const response = await fetch(url, { ...options, headers: { 'X-Member-Id': memberId, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } })
@@ -63,16 +63,17 @@ export function MenuTcPanel({ submissionId, memberId, active = true, onGenerated
     } else errors.push(menus.reason instanceof Error ? menus.reason.message : '메뉴트리 조회 실패')
     if (sets.status === 'fulfilled') { if(tcVersion.current !== (sets.value.set?.setId || '')){setDetail(null);setPage(0)} setView(sets.value); setTcAvailable(true) }
     else { setTcAvailable(false); errors.push(sets.reason instanceof Error ? sets.reason.message : 'TC 조회 실패') }
-    setError(errors.join(' '))
+    setError(errors.join(' ')); setLoadFailed(errors.length > 0)
   }, [base, request, selectedMenu, submissionId])
   useEffect(() => {
     if (!active) return
     const controller = new AbortController(); setLoading(true); setError('')
-    void load(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(failure.message) })
+    void load(controller.signal).catch(failure => { if (!controller.signal.aborted) { setError(failure.message); setLoadFailed(true) } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [load, active])
-  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); try { await work() } catch (failure) { setError(failure instanceof Error ? failure.message : '요청 실패') } finally { setBusy(false) } }
+  const retry = () => void action(async () => { try { await load() } catch (failure) { setLoadFailed(true); throw failure } })
+  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); setLoadFailed(false); try { await work() } catch (failure) { setError(failure instanceof Error ? failure.message : '요청 실패') } finally { setBusy(false) } }
   const menu = menuView.job
   const features = useMemo(() => menu?.output?.rows.filter(row => row.included && row.rowType !== 'MENU_OBSERVATION') || [], [menu])
   const typeFor = (row: MenuRow): FeatureType => classifyTcFeature(row.functionName, types[row.rowId], row.featureType)
@@ -125,7 +126,7 @@ export function MenuTcPanel({ submissionId, memberId, active = true, onGenerated
   const saveBlob = (blob: Blob, filename: string) => { const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000) }
   return <section className="menu-tc-panel" aria-label="메뉴트리 기반 TC 생성">
     <div className="section-heading"><h2>1. TC 초안 만들기 <HelpTip>승인한 메뉴트리의 기능마다 기능구분에 맞는 시험 항목을 만듭니다(로그인 27개 · 주요·부가기능 9개 · CRUD 16개, 수집 근거가 있는 조회 화면은 화면 표시 확인 TC 추가). 해당하지 않을 수 있는 항목도 만들어 두고, 아래 2단계에서 제외할 수 있습니다. P/F/N/A 판정은 시험 실행 뒤에 합니다.</HelpTip></h2></div>
-    {error && <p className="global-notice error-copy" role="alert">{error}</p>}
+    {error && <p className="global-notice error-copy" role="alert">{error}{loadFailed && <button type="button" className="text-button retry-button" onClick={retry}>다시 시도</button>}</p>}
     {loading && <p role="status"><span className="spinner" /> 승인 메뉴트리와 TC를 확인하고 있습니다…</p>}
     <div className="tc-menu-pick">
       <label className="tc-field">메뉴트리<select value={selectedMenu || menu?.jobId || ''} disabled={busy || loading} onChange={event => setSelectedMenu(event.target.value)}>

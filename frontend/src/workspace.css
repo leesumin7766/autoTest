@@ -405,3 +405,10 @@
 .workspace .menu-tc-panel .tc-menu-pick { align-items: flex-end; }
 .workspace .menu-tc-panel .tc-menu-pick .help-tip { align-self: auto; margin-bottom: 9px; }
 .workspace .menu-tc-panel .menu-generation-settings[open] > .tc-feature-list { margin: 8px 0 0; }
+
+/* 상단 탭 줄 ↻: 지금 화면 다시 불러오기(모든 화면 같은 자리) */
+.workspace .workspace-tab-reload { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-left: 4px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #6b7280; font-size: 15px; line-height: 1; cursor: pointer; }
+.workspace .workspace-tab-reload:hover:not(:disabled) { border-color: var(--line); background: #f9fafb; color: #111827; }
+.workspace .workspace-tab-reload:disabled { opacity: .45; cursor: default; }
+/* 불러오기 실패 오류 옆 '다시 시도' */
+.workspace .retry-button { margin-left: 8px; font-weight: 600; text-decoration: underline; }

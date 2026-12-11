@@ -28,7 +28,7 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
   const [selected, setSelected] = useState(''), [crawl, setCrawl] = useState(''), [product, setProduct] = useState('')
   const [rows, setRows] = useState<Row[]>([]), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [prompt, setPrompt] = useState(''), [external, setExternal] = useState(''), [source, setSource] = useState<Source | null>(null), [image, setImage] = useState('')
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(''), [loadFailed, setLoadFailed] = useState(false)
   const promptArea = useRef<HTMLTextAreaElement>(null)
   const modal = useRef<HTMLDialogElement>(null)
   const job = view.job, running = job?.status === 'GENERATING'
@@ -50,12 +50,14 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
   const apply = (next: View) => { setView(next); setRows(next.job?.output?.rows || []); setDirty(false) }
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const next = await request(`${base}${selected ? `?job=${selected}` : ''}`, { signal }) as View
-    if (!signal?.aborted) { setView(current => dirty ? {...current, history:next.history, crawls:next.crawls} : next); if (!dirty) setRows(next.job?.output?.rows || []) }
+    if (!signal?.aborted) { setLoadFailed(false); setView(current => dirty ? {...current, history:next.history, crawls:next.crawls} : next); if (!dirty) setRows(next.job?.output?.rows || []) }
   }, [request, base, selected, dirty])
-  useEffect(() => { if (!ready || !active) return; const controller = new AbortController(); void refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(String(failure.message)) }); return () => controller.abort() }, [ready, refresh, active])
-  useEffect(() => { if (!running) return; const timer = window.setInterval(() => { void refresh().catch(failure => setError(failure.message)) }, 3000); return () => window.clearInterval(timer) }, [running, refresh])
+  useEffect(() => { if (!ready || !active) return; const controller = new AbortController(); void refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) { setError(String(failure.message)); setLoadFailed(true) } }); return () => controller.abort() }, [ready, refresh, active])
+  useEffect(() => { if (!running) return; const timer = window.setInterval(() => { void refresh().catch(failure => { setError(failure.message); setLoadFailed(true) }) }, 3000); return () => window.clearInterval(timer) }, [running, refresh])
   useEffect(() => () => { if (image) URL.revokeObjectURL(image) }, [image])
-  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); try { await work() } catch (failure) { setError(failure instanceof Error ? failure.message : '요청 실패') } finally { setBusy(false) } }
+  // 불러오기 실패일 때만 오류 옆에 '다시 시도'를 둔다(저장 실패는 다시 불러오기로 풀리지 않는다)
+  const retry = () => void action(async () => { try { await refresh() } catch (failure) { setLoadFailed(true); throw failure } })
+  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); setLoadFailed(false); try { await work() } catch (failure) { setError(failure instanceof Error ? failure.message : '요청 실패') } finally { setBusy(false) } }
   const makePrompt = async (jobId: string) => { setPrompt(''); setNotice(''); const result=await request(`${base}/${jobId}/prompt`,{method:'POST'}); if(result.instructionVersion!=='self-llm-v4')throw new Error('공통 지침 버전이 다릅니다. 화면과 서비스를 최신 버전으로 갱신하세요.'); setPrompt(result.prompt) }
   const start = async (mode: string) => { const next = await request(base,{method:'POST',body:JSON.stringify({ productName:product, crawlJobId:crawl || view.crawls[0]?.jobId, mode })}); setSelected(next.job.jobId); apply(next); setPrompt(''); setExternal(''); setNotice(''); if(mode==='EXTERNAL')await makePrompt(next.job.jobId) }
   const copyPrompt = async () => { try { await navigator.clipboard.writeText(prompt); setNotice('제품별 프롬프트 전체를 복사했습니다. 공통 지침을 등록한 LLM에 붙여넣으세요.') } catch { promptArea.current?.focus(); promptArea.current?.select(); setNotice('자동 복사를 사용할 수 없어 전체 내용을 선택했습니다. Ctrl+C로 복사하세요.') } }
@@ -85,9 +87,8 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
       <label>사용할 화면 수집<select value={crawl || view.crawls[0]?.jobId || ''} disabled={busy||running} onChange={event=>setCrawl(event.target.value)}>
         {!view.crawls.length && <option value="">사용할 02 화면 수집이 없습니다</option>}{view.crawls.map(item=><option key={item.jobId} value={item.jobId}>{item.targetUrl} · {new Date(item.createdAt).toLocaleString()} · {item.pageCount}개 화면{item.complete===false?' · 미완료':''}</option>)}
       </select></label></div>
-    <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy||running||dirty||!product.trim()||!view.crawls.length} onClick={()=>void action(()=>start('EXTERNAL'))}>프롬프트 만들기</button>
-      <button type="button" disabled={busy||dirty} onClick={()=>void action(()=>refresh())}>새로고침</button></div>
-    {error&&<p className="error-copy" role="alert">{error}</p>}
+    <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy||running||dirty||!product.trim()||!view.crawls.length} onClick={()=>void action(()=>start('EXTERNAL'))}>프롬프트 만들기</button></div>
+    {error&&<p className="error-copy" role="alert">{error}{loadFailed&&<button type="button" className="text-button retry-button" onClick={retry}>다시 시도</button>}</p>}
     {notice&&<p role="status">{notice}</p>}
     {job&&<>
       <h2>2. 검토·승인 <HelpTip>메뉴·문서 연결과 메뉴 설명은 검토가 필요한 제안입니다. 화면에서 메뉴를 눌러 본 것은 기능 합격 판정이 아닙니다. 포함할 기능을 고르고 승인하면 04 TC 생성에 쓰입니다.</HelpTip></h2>

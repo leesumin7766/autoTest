@@ -129,6 +129,8 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
   const [workspace,setWorkspace]=useState<SavedWorkspace|null>(null)
   const [workspaceName,setWorkspaceName]=useState('')
   const [restoring,setRestoring]=useState(false)
+  // ↻: 지금 화면을 다시 들어온 것처럼 서버에서 다시 읽는다(각 화면은 active 가 꺼졌다 켜질 때 다시 읽는다)
+  const [reloading,setReloading]=useState(false)
   const restoreRequest=useRef<AbortController|null>(null)
   const pendingHubLink=useRef<HubLink|null>(hubLink)
   const [generatedTc, setGeneratedTc] = useState<{ context: string; setId: string } | null>(null)
@@ -270,6 +272,21 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
     void uploadRoles(rolesToUpload)
   }
 
+  // 01 자료 등록: 등록 문서·검증 상태만 다시 읽는다. 고른 파일·입력한 이름은 그대로 둔다
+  const reloadDocuments = async () => {
+    if(!submissionId)return
+    const response = await fetch(`/api/submissions/${submissionId}`,{headers:{'X-Member-Id':memberId}})
+    if(!response.ok)throw new Error('자료 등록 상태를 다시 불러오지 못했습니다.')
+    const result = await response.json() as SubmissionResponse
+    const nextDocuments: Partial<Record<Role, DocumentResult>> = {}, nextStates: Partial<Record<Role, UploadState>> = {}, nextErrors: Partial<Record<Role, string>> = {}
+    result.documents.forEach(document => { nextDocuments[document.role] = document; nextStates[document.role] = document.status === 'FAILED' ? 'error' : document.status === 'PARSED' ? 'success' : 'idle'; nextErrors[document.role] = document.failureReason ?? '' })
+    setDocuments(nextDocuments); setStates(current => ({ ...current, ...nextStates })); setErrors(nextErrors); updateAiDelivery(result.aiDelivery)
+  }
+  const reloadPage = () => {
+    setNotice('')
+    if(page==='documents'){ setReloading(true); void reloadDocuments().catch(error => setNotice(error instanceof Error ? error.message : '다시 불러오지 못했습니다.')).finally(() => setReloading(false)); return }
+    setReloading(true); window.setTimeout(() => setReloading(false), 0)
+  }
   const restoreWorkspace = useCallback(async (id: string) => {
     if(!/^[a-z0-9-]{1,80}$/i.test(id))throw new Error('시험 작업을 찾을 수 없습니다.')
     restoreRequest.current?.abort()
@@ -464,6 +481,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
       <main className="workspace-main">
         {/* 단계 이름은 왼쪽 메뉴와 이 탭에만 둔다. 문서 검증 상태는 작업에 딸린 정보라 작업 이름 옆에 둔다 */}
         <div className="workspace-document-tab"><span className="tab-marker" /><h1 className="workspace-tab-title">{pageTitle}</h1><span className="workspace-tab-caption">{restoring?'시험 작업 불러오는 중…':workspace?workspace.name:workspaceName.trim()||'새 시험 작업'}</span>
+          {submissionId && <button type="button" className="workspace-tab-reload" disabled={busy || restoring || reloading} aria-label="이 화면 다시 불러오기" title="이 화면 다시 불러오기 · 다른 탭이나 PC에서 바꾼 내용을 반영합니다" onClick={reloadPage}>↻</button>}
           <span className={`workspace-badge workspace-tab-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`} role="status">{validating && <span className="spinner" aria-hidden="true" />}{validationLabel}</span></div>
       <section className="document-section">
       {restoring&&<p className="global-notice" role="status"><span className="spinner" /> 저장된 시험 작업과 자료를 복원하고 있습니다…</p>}
@@ -584,27 +602,27 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
         </div>
         <div className="workflow-page" hidden={page !== 'crawl'}>
           {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료를 등록해 새 시험 작업을 만들거나 왼쪽 ‘시험 작업 불러오기’로 기존 작업을 여세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
-          {submissionId && visited.has('crawl') && <PlaywrightSetupPanel active={page === 'crawl'} key={`${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} deliveryStatus={aiDelivery.status} preflight={aiDelivery.preflight} />}
+          {submissionId && visited.has('crawl') && <PlaywrightSetupPanel active={page === 'crawl' && !reloading} key={`${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} deliveryStatus={aiDelivery.status} preflight={aiDelivery.preflight} />}
         </div>
         <div className="workflow-page" hidden={page !== 'menu'}>
           {(!validationReady || aiDelivery.preflight?.generationGate?.allowed === false) && <div className="workspace-empty"><h2>{submissionId ? '문서 검증을 먼저 완료해주세요' : '열린 시험 작업이 없습니다'}</h2><p>기능리스트·매뉴얼의 문서 검증을 완료한 뒤 화면 수집 결과로 메뉴트리를 작성할 수 있습니다.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록·검증으로 이동</button></div>}
-          {submissionId && visited.has('menu') && <FunctionalMenuPanel active={page === 'menu'} key={`functional:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} ready={validationReady && aiDelivery.preflight?.generationGate?.allowed !== false} />}
+          {submissionId && visited.has('menu') && <FunctionalMenuPanel active={page === 'menu' && !reloading} key={`functional:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} ready={validationReady && aiDelivery.preflight?.generationGate?.allowed !== false} />}
         </div>
         <div className="workflow-page" hidden={page !== 'tc-generate'}>
           {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료 등록과 메뉴트리 승인을 완료한 뒤 TC를 생성하세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
-          {submissionId && visited.has('tc-generate') && <MenuTcPanel active={page === 'tc-generate'} key={`menu-tc:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} onGenerated={setId => setGeneratedTc({ context: `${submissionId}:${memberId}`, setId })} />}
+          {submissionId && visited.has('tc-generate') && <MenuTcPanel active={page === 'tc-generate' && !reloading} key={`menu-tc:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} onGenerated={setId => setGeneratedTc({ context: `${submissionId}:${memberId}`, setId })} />}
         </div>
         <div className="workflow-page" hidden={page !== 'execution'}>
           {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료 등록과 TC 생성을 완료한 뒤 시험을 준비하세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
-          {submissionId && visited.has('execution') && <TestExecutionPanel active={page === 'execution'} key={`execution:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} preferredSetId={generatedTc?.context === `${submissionId}:${memberId}` ? generatedTc.setId : undefined} />}
+          {submissionId && visited.has('execution') && <TestExecutionPanel active={page === 'execution' && !reloading} key={`execution:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} preferredSetId={generatedTc?.context === `${submissionId}:${memberId}` ? generatedTc.setId : undefined} />}
         </div>
         <div className="workflow-page" hidden={page !== 'manual-review'}>
-          {visited.has('manual-review') && <ManualReviewPanel key={`manual:${submissionId}:${memberId}:${documents.MANUAL?.fileId ?? ''}:${documents.PRODUCT_DESCRIPTION?.fileId ?? ''}`} active={page === 'manual-review'} submissionId={submissionId} memberId={memberId} targets={reviewTargets} references={referenceStatuses} onDocuments={() => navigate('documents')} onCrawl={() => navigate('crawl')} />}
+          {visited.has('manual-review') && <ManualReviewPanel key={`manual:${submissionId}:${memberId}:${documents.MANUAL?.fileId ?? ''}:${documents.PRODUCT_DESCRIPTION?.fileId ?? ''}`} active={page === 'manual-review' && !reloading} submissionId={submissionId} memberId={memberId} targets={reviewTargets} references={referenceStatuses} onDocuments={() => navigate('documents')} onCrawl={() => navigate('crawl')} />}
         </div>
         {upcomingPages.filter(item => item.id === 'defects' || item.id === 'reports').map(item => <div key={item.id} className="workflow-page" hidden={page !== item.id}>
           {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료 등록과 TC 시험을 먼저 진행하세요.</p></div>}
-          {submissionId && visited.has(item.id) && item.id === 'reports' && <RegressionPanel active={page === 'reports'} key={`regression:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} />}
-          {submissionId && visited.has(item.id) && <ExecutionReviewPanel active={page === item.id} key={`${item.id}:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} reports={item.id === 'reports'} />}
+          {submissionId && visited.has(item.id) && item.id === 'reports' && <RegressionPanel active={page === 'reports' && !reloading} key={`regression:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} />}
+          {submissionId && visited.has(item.id) && <ExecutionReviewPanel active={page === item.id && !reloading} key={`${item.id}:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} reports={item.id === 'reports'} />}
         </div>)}
         {upcomingPages.filter(item => !['tc-generate', 'execution', 'manual-review', 'defects', 'reports'].includes(item.id)).map(item => <section key={item.id} className="workflow-page workspace-empty" hidden={page !== item.id} aria-label={item.title}>
           <span className="workspace-badge">준비 중</span>

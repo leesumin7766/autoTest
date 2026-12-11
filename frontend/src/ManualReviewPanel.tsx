@@ -88,7 +88,7 @@ function crawlAvailability(crawl: CrawlView | null, menu: MenuView | null): Craw
   const running = !!latest && ['QUEUED', 'RUNNING'].includes(latest.status)
   const completed = menu?.crawls?.find(item => item.pageCount > 0)
     ?? (latest?.status === 'COMPLETED' ? { jobId: latest.jobId, createdAt: latest.updatedAt } : undefined)
-  if (!completed) return { ok: false, text: running ? '수집 진행 중 — 끝난 뒤 새로고침해 주세요' : '없음 — 02 화면 수집을 완료해 주세요', menuLocation: false }
+  if (!completed) return { ok: false, text: running ? '수집 진행 중 — 끝난 뒤 위 ↻ 로 다시 불러오세요' : '없음 — 02 화면 수집을 완료해 주세요', menuLocation: false }
   const menuJob = menu?.job
   const menuLocation = !!menuJob && menuJob.status === 'APPROVED' && !menuJob.stale && menuJob.crawlJobId === completed.jobId
     && menuJob.generationMode !== 'MOCK' && menuJob.output?.completionStatus !== 'PARTIAL'
@@ -121,7 +121,7 @@ const readinessErrors = new Set(['DEFECT_REVIEW_CRAWL_REQUIRED', 'DEFECT_REVIEW_
 
 export function ManualReviewPanel({ targets, references, onDocuments, onCrawl, submissionId, memberId, active = true }: { targets: ReviewDocument[]; references: ReferenceStatus[]; onDocuments: () => void; onCrawl: () => void; submissionId: string; memberId: string; active?: boolean }) {
   const [view, setView] = useState<View>({ job: null, history: [] })
-  const [error, setError] = useState(''), [loading, setLoading] = useState(false), [starting, setStarting] = useState(false)
+  const [error, setError] = useState(''), [loadFailed, setLoadFailed] = useState(false), [loading, setLoading] = useState(false), [starting, setStarting] = useState(false)
   const [selected, setSelected] = useState(''), [filter, setFilter] = useState<CriterionGroup | 'ALL'>('ALL'), [decisionFilter, setDecisionFilter] = useState<DecisionFilter>('ALL')
   const [novelOnly, setNovelOnly] = useState(false)
   const [checks, setChecks] = useState<CheckKey[]>(defaultChecks)
@@ -141,8 +141,8 @@ export function ManualReviewPanel({ targets, references, onDocuments, onCrawl, s
     try {
       const response = await apiFetch(base + (selected ? `?job=${encodeURIComponent(selected)}` : ''), { signal, headers: { 'X-Member-Id': memberId } })
       const value = await response.json() as View
-      if (!signal.aborted && generation === mutation.current) { setView({job:value.job ?? null,history:value.history ?? [],activeElsewhere:value.activeElsewhere ?? null}); setReceivedAt(Date.now()); setError('') }
-    } catch (e) { if (!signal.aborted) setError(e instanceof Error ? e.message : '검토 이력을 불러오지 못했습니다.') }
+      if (!signal.aborted && generation === mutation.current) { setView({job:value.job ?? null,history:value.history ?? [],activeElsewhere:value.activeElsewhere ?? null}); setReceivedAt(Date.now()); setError(''); setLoadFailed(false) }
+    } catch (e) { if (!signal.aborted) { setError(e instanceof Error ? e.message : '검토 이력을 불러오지 못했습니다.'); setLoadFailed(true) } }
     finally { if (!signal.aborted) setLoading(false) }
   }, [base, memberId, selected])
   // 근거 자료 준비 상태: 승인 메뉴트리(화면 수집)와 05 시험 실행 결과. 조회 실패는 '확인하지 못함'으로 둔다
@@ -280,10 +280,9 @@ export function ManualReviewPanel({ targets, references, onDocuments, onCrawl, s
         <button type="button" className="primary-button" disabled={loading || starting || !!view.activeElsewhere || busy || effectiveChecks.length === 0} onClick={() => void start()}>{pendingAction === 'start' ? '검토 요청 중…' : '검토 시작'}</button>
         {busy && <button type="button" className="quiet-button" disabled={starting} onClick={() => void start('pause')}>{pendingAction === 'pause' ? '중단 요청 중…' : view.job?.status === 'PAUSING' ? '중단 확인 재시도' : '검토 중단'}</button>}
         {job?.resumable && !job.stale && !busy && <button type="button" className="primary-button" disabled={starting || loading || !!view.activeElsewhere} onClick={() => void start('resume')}>{pendingAction === 'resume' ? '이어 작업 요청 중…' : '이어서 검토'}</button>}
-        <button type="button" className="quiet-button" disabled={loading || starting} onClick={() => { const controller=new AbortController(); action.current?.abort(); action.current=controller; void load(controller.signal); void loadReadiness(controller.signal) }}>검토 이력 새로고침</button>
       </div>
       {view.activeElsewhere && <p role="status" className="manual-review-blocked">검토 서비스는 한 번에 한 문서만 처리합니다. {describeActiveJob(view.activeElsewhere)}</p>}
-      {error && <p role="alert" className="error-copy">{error}</p>}
+      {error && <p role="alert" className="error-copy">{error}{loadFailed && <button type="button" className="text-button retry-button" disabled={loading} onClick={() => { const controller=new AbortController(); action.current?.abort(); action.current=controller; void load(controller.signal); void loadReadiness(controller.signal) }}>다시 시도</button>}</p>}
       {view.history.length > 0 && <label className="manual-review-history">검토 이력<select aria-label="검토 이력" value={selected} onChange={e => setSelected(e.target.value)}><option value="">최신 검토</option>{view.history.map(item => <option key={item.jobId} value={item.jobId}>{new Date(item.createdAt).toLocaleString('ko-KR')} · {labels[item.status] || item.status}</option>)}</select></label>}
     </div>
     {!job && !loading && <p>아직 검토 이력이 없습니다. 검토 시작 버튼을 눌러 분석하세요.</p>}

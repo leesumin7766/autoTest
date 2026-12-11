@@ -45,7 +45,7 @@ export function TestExecutionPanel({ submissionId, memberId, active = true, pref
   const [ignoreHTTPSErrors, setIgnoreHTTPSErrors] = useState(false)
   const [productVersion, setProductVersion] = useState('')
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
-  const [busy, setBusy] = useState(false), [loading, setLoading] = useState(true), [error, setError] = useState('')
+  const [busy, setBusy] = useState(false), [loading, setLoading] = useState(true), [error, setError] = useState(''), [loadFailed, setLoadFailed] = useState(false)
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [filter, setFilter] = useState(''), [page, setPage] = useState(0), [detail, setDetail] = useState<Item | null>(null)
   const base = `/api/submissions/${submissionId}`
@@ -70,15 +70,16 @@ export function TestExecutionPanel({ submissionId, memberId, active = true, pref
     }else {setSource(null);errors.push(tc.reason instanceof Error?tc.reason.message:'TC 조회 실패')}
     if(runs.status==='fulfilled'){setView(runs.value);setExecutionAvailable(true)}else{setExecutionAvailable(false);errors.push(runs.reason instanceof Error?runs.reason.message:'실행 이력 조회 실패')}
     if(setup.status==='fulfilled'&&setup.value.setup){const saved=setup.value.setup;setIgnoreHTTPSErrors(saved.automation?.ignoreHTTPSErrors===true);setTargetUrl(current=>current || saved.targetUrl || '');setProductVersion(current=>current || saved.automation?.productVersion || '')}
-    setError(errors.join(' '))
+    setError(errors.join(' ')); setLoadFailed(errors.length > 0)
   }, [base, request, selectedSet, setView])
   useEffect(() => {
     if(!active)return
     const controller = new AbortController(); setLoading(true)
-    void load(controller.signal).catch(e => { if (!controller.signal.aborted) setError(e.message) }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    void load(controller.signal).catch(e => { if (!controller.signal.aborted) { setError(e.message); setLoadFailed(true) } }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [load,active])
-  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); try { await work() } catch (e) { setError(e instanceof Error ? e.message : '요청 실패') } finally { setBusy(false) } }
+  const retry = () => void action(async () => { try { await load() } catch (e) { setLoadFailed(true); throw e } })
+  const action = async (work: () => Promise<void>) => { setBusy(true); setError(''); setLoadFailed(false); try { await work() } catch (e) { setError(e instanceof Error ? e.message : '요청 실패') } finally { setBusy(false) } }
   const groups = useMemo(() => {
     const grouped = new Map<string, { path: string[]; cases: Tc[] }>()
     for (const tc of source?.output.testCases || []) { if (!grouped.has(tc.featureId)) grouped.set(tc.featureId, { path: tc.featurePath, cases: [] }); grouped.get(tc.featureId)!.cases.push(tc) }
@@ -121,12 +122,12 @@ export function TestExecutionPanel({ submissionId, memberId, active = true, pref
   const pages = Math.max(1, Math.ceil(items.length / 20)), activePage = Math.min(page, pages - 1)
   const showRun = (next: View) => { setView(next); setPage(0); setDetail(null); setStatusFilter('ALL') }
   return <section className="menu-tc-panel execution-panel" aria-label="시험 실행 관리">
-    <div className="section-heading"><h2>시험 실행</h2><button className="quiet-button" disabled={busy || loading} onClick={() => void action(() => load())}>실행 정보 새로고침</button></div>
+    <div className="section-heading"><h2>시험 실행</h2></div>
     <p>5depth 기능별 TC → Playwright 수행·증거 수집 → LLM 판정 → 결과 검토</p>
     <p className="functional-menu-warning">계획 모델: {view.planner || '확인 중'}{view.stepModel ? ` (단계 조작 ${view.stepModel})` : ''} · 판정: {judgeName}. 프로그램이 메뉴 이동과 완료 기준을 관리하고 {plannerSubject} 필요한 조작을 보완합니다. 명시적 문구는 코드로 대조하고 설명형 조건은 {judgeName}가 판정합니다. 정보·증거가 부족하면 검토 대상으로 남깁니다.</p>
-    {view.executorBusy && !running && <p role="status">화면 수집 또는 다른 시험이 브라우저를 사용 중입니다. 작업 종료 후 실행 정보를 갱신하세요.</p>}
+    {view.executorBusy && !running && <p role="status">화면 수집 또는 다른 시험이 브라우저를 사용 중입니다. 끝나면 위 ↻ 로 다시 불러오세요.</p>}
     {!loading && view.readinessIssues?.map(issue => <p key={issue.code} role="status" className="functional-menu-warning">{issue.message}</p>)}
-    {error && <p role="alert" className="global-notice error-copy">{error}</p>}
+    {error && <p role="alert" className="global-notice error-copy">{error}{loadFailed && <button type="button" className="text-button retry-button" onClick={retry}>다시 시도</button>}</p>}
     {evidenceLoading && <p role="status">수행 증거를 불러오는 중…</p>}{evidenceError && <p role="alert">{evidenceError}</p>}
     {loading && <p role="status"><span className="spinner" /> 실행 정보를 불러오고 있습니다…</p>}
     <details open><summary>1. 시험 준비</summary>
