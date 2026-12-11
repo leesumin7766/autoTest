@@ -113,6 +113,8 @@
 | Claude Haiku 5.5 (Anthropic API) | 02 | 화면 수집 중 스스로 판단 못 한 항목 판정(수집 1회당 최대 1번 호출) |
 
 LLM 모델과 용도별 배정은 `manual-review-service/llm_models.py` 한 곳에 있다. 모델은 제공자별 클래스(Anthropic: Haiku·Sonnet·Opus, 로컬 Ollama: Qwen)가 다른 점(모델 ID, 이미지 입력, 서버 측 대체 모델, 호출 방식)만 덮어쓰고, 호출하는 기능은 `structured_call(..., use=)` 하나만 쓴다. 운영에서는 `LLM_USE_<용도>=haiku|sonnet|opus|<Qwen 버전>`로 코드 수정 없이 바꾼다(예: `LLM_USE_TC_PLAN=qwen3:8b`). Qwen은 버전(`qwen3.8:27b` 이미지 입력, `qwen3:8b`·`qwen3:4b` 텍스트만)까지 구분해 등록하고, 화면에도 버전 이름이 표시된다. 로컬 모델은 비용이 없고 외부로 나가지 않지만 느리며(기능 하나씩 처리), 06의 배치는 서비스 안에서 순서대로 처리한다. 05 시험 계획은 모델 판단과 무관하게 결제·충전·구매·환불·회원 탈퇴·외부 발송 TC를 수동(MANUAL)으로 돌리는 안전장치가 있다(조회·내역 기능은 제외).
+
+폐쇄망 로컬 모델(32GB CPU PC 기준 `gemma4:26b-a4b-it-qat` 하나로 통일), Docker 메모리·Ollama 적재 설정과 남은 외부 의존(Jev, Claude)은 `docs/LOCAL_LLM_CLOSED_NETWORK.md`에 정리했다.
 | 외부 LLM(사용자 수동 전달) | 03 | 프롬프트를 사용자가 직접 옮겨 메뉴트리 작성 |
 
 Anthropic 사용량 화면에는 02·06의 Claude 사용분만 나온다. Jev·Qwen 사용분은 그 화면에 나오지 않는다.

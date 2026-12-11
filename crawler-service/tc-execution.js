@@ -247,7 +247,13 @@ function register(app, auth, reserve, release, isBusy=()=>false) {
   app.get('/api/v1/tc-browser/capabilities',auth,(_req,res)=>res.json({protocolVersion:'tc-browser-v2',busy:isBusy(),browserAvailable:require('node:fs').existsSync(chromium.executablePath()),actions:['click','fill','select','goto','wait','reload','login_saved_account']}));
   app.post('/api/v1/tc-browser/open', auth, async (req, res) => {
     if (!reserve()) return res.status(429).json({ code: 'EXECUTION_BROWSER_BUSY' });
-    try { res.json(await open(req.body)); } catch (error) { release(); res.status(422).json({ code: error.code || 'EXECUTION_OPEN_FAILED' }); }
+    try { res.json(await open(req.body)); } catch (error) {
+      release();
+      // Name, code and a short message with URL queries cut off: no passwords or share tokens in the log.
+      const detail = String(error && error.message || '').replace(/\?[^\s'"]*/g, '?…').slice(0, 200);
+      console.warn(`tc-browser open failed code=${error.code || 'EXECUTION_OPEN_FAILED'} name=${error.name} message=${detail}`);
+      res.status(422).json({ code: error.code || 'EXECUTION_OPEN_FAILED' });
+    }
   });
   app.post('/api/v1/tc-browser/:session/:operation', auth, async (req, res) => {
     const s = sessions.get(req.params.session);

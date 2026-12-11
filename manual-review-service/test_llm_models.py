@@ -8,7 +8,7 @@ import llm_models as cm
 from test_claude_client import SCHEMA, SYSTEM, fake_client, fake_sdk
 
 ENV = ('CLAUDE_USE_MANUAL_REVIEW', 'CLAUDE_USE_CRAWL_REVIEW', 'CLAUDE_MODEL_HAIKU', 'CLAUDE_MODEL_SONNET', 'CLAUDE_MODEL_OPUS',
-       'LLM_USE_MANUAL_REVIEW', 'LLM_USE_CRAWL_REVIEW', 'LLM_USE_TC_PLAN', 'CLAUDE_USE_TC_PLAN', 'LLM_MODEL_QWEN', 'LLM_OLLAMA_URL', 'OLLAMA_BASE_URL', 'LLM_QWEN_VISION',
+       'LLM_USE_MANUAL_REVIEW', 'LLM_USE_CRAWL_REVIEW', 'LLM_USE_TC_PLAN', 'CLAUDE_USE_TC_PLAN', 'LLM_MODEL_QWEN', 'LLM_OLLAMA_URL', 'OLLAMA_BASE_URL', 'LLM_QWEN_VISION', 'LLM_MODEL_LOCAL', 'LLM_LOCAL_VISION',
        'MANUAL_REVIEW_CLAUDE_MODE', 'ANTHROPIC_API_KEY')
 
 
@@ -25,10 +25,11 @@ class ClaudeModelsTest(unittest.TestCase):
     def test_three_tiers_in_one_place_and_default_uses(self):
         self.assertEqual({tier: model.id for tier, model in cm.TIERS.items()},
                          {'haiku': 'claude-haiku-5-5', 'sonnet': 'claude-sonnet-5-5', 'opus': 'claude-opus-5-5',
+                          'gemma4:26b-a4b-it-qat': 'gemma4:26b-a4b-it-qat',
                           'qwen3.8:27b': 'qwen3.8:27b', 'qwen3:8b': 'qwen3:8b', 'qwen3:4b': 'qwen3:4b'})
         self.assertEqual({tier: model.provider for tier, model in cm.TIERS.items()},
                          {'haiku': 'anthropic', 'sonnet': 'anthropic', 'opus': 'anthropic',
-                          'qwen3.8:27b': 'ollama', 'qwen3:8b': 'ollama', 'qwen3:4b': 'ollama'})
+                          'gemma4:26b-a4b-it-qat': 'ollama', 'qwen3.8:27b': 'ollama', 'qwen3:8b': 'ollama', 'qwen3:4b': 'ollama'})
         self.assertIsInstance(cm.for_use('manual-review'), cm.Opus)
         self.assertIsInstance(cm.for_use('crawl-review'), cm.Haiku)
         self.assertEqual(cc.current_model(), 'claude-opus-5-5')
@@ -143,6 +144,17 @@ class LocalModelTest(unittest.TestCase):
         os.environ['LLM_USE_TC_PLAN'] = 'llama3'
         with self.assertRaises(ValueError):
             cc.llm_models.for_use('tc-plan')
+
+    def test_gemma_and_the_local_alias(self):
+        gemma = cc.llm_models.resolve('local')
+        self.assertEqual((gemma.id, gemma.provider, gemma.vision, gemma.family, gemma.paid), ('gemma4:26b-a4b-it-qat', 'ollama', True, 'gemma', False))
+        os.environ['LLM_MODEL_LOCAL'] = 'qwen3:8b'
+        self.assertEqual(cc.llm_models.resolve('local').id, 'qwen3:8b')
+        self.assertEqual((cc.llm_models.resolve('gemma4:e4b').id, cc.llm_models.resolve('gemma4:e4b').family), ('gemma4:e4b', 'gemma'))
+        os.environ['LLM_LOCAL_VISION'] = 'false'
+        self.assertFalse(cc.llm_models.resolve('gemma4:26b-a4b-it-qat').vision)
+        os.environ['LLM_USE_TC_PLAN'] = 'gemma4:26b-a4b-it-qat'
+        self.assertEqual(cc.current_mode('tc-plan'), 'ollama')
 
     def test_local_failures_use_the_same_error_codes(self):
         import httpx

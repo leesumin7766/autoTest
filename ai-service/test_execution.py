@@ -1,5 +1,6 @@
 """A planner model (local Qwen or Claude) plans bounded browser actions; Jev judges observations, never invented results."""
 import asyncio
+import logging
 import json
 import os
 import math
@@ -100,6 +101,17 @@ INSTRUCTIONS += '''\ncases[0].userContext (when present) is test data written by
 INSTRUCTIONS += '''
 cases[0].executionPlan.testPlan (when present) is a test plan written before execution from this product's collected screen: steps name the real controls, check says what to observe. Follow its steps when they fit the current observation; it is guidance, NOT an observation and NOT proof. If a step's control is absent, do not invent one: observe and FINISH so the judge can decide. Never go beyond allowMutation because a step says so.'''
 
+
+def round_timeout():
+    """Seconds one planning/login/entry model call may take. 300 suits Claude or a GPU; a CPU-only local model
+    (16GB Gemma, ~7k-token prompts) needs more: EXECUTION_ROUND_TIMEOUT_SECONDS."""
+    return int(os.getenv('EXECUTION_ROUND_TIMEOUT_SECONDS') or 300)
+
+
+def case_timeout():
+    """Seconds one TC may take over all rounds (EXECUTION_CASE_TIMEOUT_SECONDS, default 900)."""
+    return int(os.getenv('EXECUTION_CASE_TIMEOUT_SECONDS') or 900)
+
 async def plan_with_qwen(payload):
     # Separate from the generation provider. EXECUTION_PLANNER_PROVIDER selects Ollama (default) or Claude;
     # there is no automatic fallback between them.
@@ -120,7 +132,7 @@ async def plan_with_qwen(payload):
                     if len(value) >= 2 and value in text: values.add(value)
         schema['$defs']['Condition']['properties']['expected']['enum'] = [expected, *sorted(values-{expected})[:199]]
     async def ask(model_name=None, effort=None):
-        content = await execution_llm.structured_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), schema, timeout=600,
+        content = await execution_llm.structured_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), schema, timeout=max(600, round_timeout()),
             ollama_options={'temperature': 0, 'num_ctx': 8192, 'num_predict': 1000}, model_name=model_name, effort=effort)
         return Plan.model_validate_json(content)
     step = execution_llm.step_model()
@@ -213,7 +225,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
         return {'items':pending(request.cases,'정상 로그인 시험에 사용할 저장된 일반 로그인 계정이 필요합니다.','NEEDS_CONTEXT'),'evidence':[],'plans':[]}
     if missing:
         return {'items': pending(request.cases, '사전 입력 필요: ' + '; '.join(missing), 'NEEDS_CONTEXT'), 'evidence': [], 'plans': []}
-    deadline=time.monotonic()+(prepared_read.timeout_seconds if prepared_read else 900)
+    deadline=time.monotonic()+(prepared_read.timeout_seconds if prepared_read else case_timeout())
     visited={}
     feedback=''
     async with httpx.AsyncClient(timeout=60, headers=headers, transport=transport) as client:
@@ -242,7 +254,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
                 evidence.append({'id':'initial-entry','kind':'BROWSER_OBSERVATION',**observation})
                 await progress('INITIALIZING')
                 try:
-                    recovery=await asyncio.wait_for(plan_initial_entry(observation.get('entryState',{})),timeout=min(300,max(1,deadline-time.monotonic())))
+                    recovery=await asyncio.wait_for(plan_initial_entry(observation.get('entryState',{})),timeout=min(round_timeout(),max(1,deadline-time.monotonic())))
                 except (TimeoutError,httpx.TimeoutException):
                     raise RuntimeError('EXECUTION_INITIAL_RECOVERY_TIMEOUT')
                 plans.append({'planner':execution_llm.label('_INITIAL_ENTRY'),'action':recovery,'caseId':request.cases[0]['id'],'initializationOnly':True})
@@ -293,7 +305,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
                         plan=Plan(actions=[],decision='FINISH',phase='TEST',missingInputs=[],explanation='저장 계정의 입력·제출 결과를 판정합니다. 로그인은 반복하지 않습니다.',conditions=[Condition(requirementQuote=r,method='SEMANTIC',expected=r) for r in requirements(tc)])
                     else:
                         origin=execution_llm.label('_SAVED_LOGIN')
-                        choice=await asyncio.wait_for(plan_saved_login(observation.get('authentication',{})),timeout=min(300,remaining))
+                        choice=await asyncio.wait_for(plan_saved_login(observation.get('authentication',{})),timeout=min(round_timeout(),remaining))
                         plan=Plan(actions=[Action(action='login_saved_account')] if choice=='LOGIN_SAVED_ACCOUNT' else [],decision='EXECUTE' if choice=='LOGIN_SAVED_ACCOUNT' else 'NEEDS_INPUT',phase='TEST',missingInputs=[] if choice=='LOGIN_SAVED_ACCOUNT' else ['저장된 시험 계정과 로그인 화면 확인'],explanation='저장된 시험 계정을 참조해 아이디·비밀번호를 입력하고 한 번 로그인합니다.')
                 elif tc.get('ruleId')=='CRUD-SEARCH-01':
                     origin='CODE_READ_SEARCH'
@@ -359,7 +371,7 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
                         for batch in history:
                             for record in batch['records']:record['observedChanges']=record.get('observedChanges','')[:1500]
                         plan = await asyncio.wait_for(planner({'featurePath': request.featurePath, 'cases': [compact_case(tc) for tc in request.cases], 'requirements':requirements(tc), 'executionProgress':{'profile':execution_profile,'testActionPerformed':performed_test(evidence,tc),'feedback':feedback},'documents': [{**d,'text':d.get('text','')[:1500]} for d in request.documents[:3]],
-                            'notes': request.notes[:1500], 'allowMutation': request.allowMutation, 'observation': compact_observation, 'previousActions':history}),timeout=min(300,remaining))
+                            'notes': request.notes[:1500], 'allowMutation': request.allowMutation, 'observation': compact_observation, 'previousActions':history}),timeout=min(round_timeout(),remaining))
                 saved=plan.model_dump();saved['planner']=origin
                 if origin==execution_llm.label() and (call:=execution_llm.last_call('planner')):saved['model']=call['model']
                 plans.append(saved)
@@ -472,6 +484,9 @@ async def _execute_case(request, planner=plan_with_qwen, judge=None, transport=N
                     'EXECUTION_BROWSER_BUSY' if isinstance(error,httpx.HTTPStatusError) and error.response.status_code==429 else
                     'EXECUTION_SERVICE_AUTH_FAILED' if isinstance(error,httpx.HTTPStatusError) and error.response.status_code in (401,403) else
                     str(error) if isinstance(error, RuntimeError) and str(error).startswith('EXECUTION_') else 'EXECUTION_PROVIDER_OR_BROWSER_ERROR')
+            # Type and HTTP status/path only: no URL query, credentials or response bodies.
+            status = f' status={error.response.status_code} path={error.request.url.path}' if isinstance(error, httpx.HTTPStatusError) else ''
+            logging.getLogger(__name__).warning('feature execution failed code=%s error=%s%s rounds=%d', code, type(error).__name__, status, len(plans))
             return {'items': pending(request.cases, code), 'evidence': evidence, 'plans': plans}
         finally:
             if session:

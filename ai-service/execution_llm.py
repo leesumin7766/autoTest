@@ -21,7 +21,8 @@ import httpx
 log = logging.getLogger(__name__)
 
 CLAUDE_DEFAULT_MODEL = 'claude-opus-5-5'
-OLLAMA_DEFAULT_MODEL = 'qwen3.8:27b'
+# 폐쇄망 기본 로컬 모델. Gemma 4 26B-A4B 는 한 번에 약 4B 만 계산(MoE)해 32GB CPU PC 에서도 돈다. qwen3.8:27b(dense)는 CPU 에서 올라오지 못했다.
+OLLAMA_DEFAULT_MODEL = 'gemma4:26b-a4b-it-qat'
 # Claude structured outputs do not accept these JSON-schema constraints; the call sites
 # validate them again with pydantic after the response.
 _UNSUPPORTED = {'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
@@ -44,7 +45,8 @@ def provider():
 def model():
     if provider() == 'claude':
         return os.getenv('EXECUTION_CLAUDE_MODEL', CLAUDE_DEFAULT_MODEL)
-    return os.getenv('EXECUTION_QWEN_MODEL', OLLAMA_DEFAULT_MODEL)
+    # EXECUTION_LOCAL_MODEL 이 새 이름. 예전 이름 EXECUTION_QWEN_MODEL 도 받는다.
+    return (os.getenv('EXECUTION_LOCAL_MODEL') or os.getenv('EXECUTION_QWEN_MODEL') or OLLAMA_DEFAULT_MODEL).strip()
 
 
 def step_model():
@@ -114,6 +116,11 @@ async def structured_json(system, user, schema, *, timeout, ollama_options, keep
         except Exception as error:
             _raise_claude(error)
         return _claude_text(response, purpose)
+    # One context length and keep-alive for every local call: Ollama reloads the model when num_ctx changes, and a CPU
+    # PC needs minutes to load a 16GB model. LLM_OLLAMA_NUM_CTX / LLM_OLLAMA_KEEP_ALIVE override the per-call values.
+    if os.getenv('LLM_OLLAMA_NUM_CTX'):
+        ollama_options = {**ollama_options, 'num_ctx': int(os.environ['LLM_OLLAMA_NUM_CTX'])}
+    keep_alive = os.getenv('LLM_OLLAMA_KEEP_ALIVE') or keep_alive
     body = {'model': model(), 'stream': False, 'think': False, 'format': schema, 'options': ollama_options,
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]}
     if keep_alive:

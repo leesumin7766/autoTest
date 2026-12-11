@@ -68,7 +68,7 @@ def ollama_call(model, system_blocks, user_blocks, schema, effort, max_tokens):
     message = {'role': 'user', 'content': '\n\n'.join(texts)}
     if images:
         message['images'] = images
-    body = {'model': model.id, 'stream': False, 'think': False, 'format': schema, 'keep_alive': '10m',
+    body = {'model': model.id, 'stream': False, 'think': False, 'format': schema, 'keep_alive': os.getenv('LLM_OLLAMA_KEEP_ALIVE') or '10m',
             'options': {'temperature': 0, 'num_ctx': model.context_tokens, 'num_predict': max_tokens},
             'messages': [{'role': 'system', 'content': '\n\n'.join(system)}, message]}
     timeout = float(os.getenv('LLM_OLLAMA_TIMEOUT_SECONDS', '900'))
