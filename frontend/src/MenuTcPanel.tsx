@@ -2,6 +2,7 @@ import { apiFetch as fetch } from './apiFetch'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { classifyTcFeature } from './tcClassification'
 import { ReadBindingsEditor } from './ReadBindingsEditor'
+import { HelpTip } from './HelpTip'
 
 // Refresh persisted sources on tab entry while retaining local review state.
 
@@ -123,13 +124,15 @@ export function MenuTcPanel({ submissionId, memberId, active = true, onGenerated
   const pages = Math.max(1, Math.ceil(filtered.length / 25)), activePage = Math.min(page, pages - 1)
   const saveBlob = (blob: Blob, filename: string) => { const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000) }
   return <section className="menu-tc-panel" aria-label="메뉴트리 기반 TC 생성">
-    <div className="section-heading"><h2>메뉴트리 기반 TC 생성</h2><button className="quiet-button" disabled={busy || loading} onClick={() => void action(() => load())}>메뉴트리·TC 새로고침</button></div>
-    <p>메뉴트리의 기능구분에 따라 시험 항목을 생성합니다. 비적용 항목도 포함하며 P/F/N/A는 시험 실행 후 판정합니다.</p>
+    <div className="section-heading"><h2>1. TC 초안 만들기 <HelpTip>승인한 메뉴트리의 기능마다 기능구분에 맞는 시험 항목을 만듭니다(로그인 27개 · 주요·부가기능 9개 · CRUD 16개, 수집 근거가 있는 조회 화면은 화면 표시 확인 TC 추가). 해당하지 않을 수 있는 항목도 만들어 두고, 아래 2단계에서 제외할 수 있습니다. P/F/N/A 판정은 시험 실행 뒤에 합니다.</HelpTip></h2><button className="quiet-button" disabled={busy || loading} onClick={() => void action(() => load())}>새로고침</button></div>
     {error && <p className="global-notice error-copy" role="alert">{error}</p>}
     {loading && <p role="status"><span className="spinner" /> 승인 메뉴트리와 TC를 확인하고 있습니다…</p>}
-    <div className="tc-field tc-upload"><span>이미 만들어진 메뉴트리 업로드</span>
-      <div className="document-actions"><label className="file-picker">
-      <input type="file" accept=".xlsx,.json" aria-label="메뉴트리 파일 업로드" disabled={busy || loading} onChange={event => {
+    <div className="tc-menu-pick">
+      <label className="tc-field">메뉴트리<select value={selectedMenu || menu?.jobId || ''} disabled={busy || loading} onChange={event => setSelectedMenu(event.target.value)}>
+        {!menuView.history.length && <option value="">03에서 승인한 메뉴트리가 없습니다</option>}
+        {menuView.history.map(item => <option key={item.jobId} value={item.jobId}>{item.productName} · {statusLabels[item.status] || item.status}{item.jobId === menu?.jobId ? ` · 버전 ${menu.revision}` : ''}</option>)}
+      </select></label>
+      <label className="file-picker quiet-button"><input type="file" accept=".xlsx,.json" aria-label="메뉴트리 파일 업로드" disabled={busy || loading} onChange={event => {
         const input = event.currentTarget, file = input.files?.[0]; if (!file) return
         void action(async () => {
           setUploadedFile('')
@@ -144,38 +147,33 @@ export function MenuTcPanel({ submissionId, memberId, active = true, onGenerated
           setSelectedMenu(body.job.jobId)
           setUploadedFile(file.name)
         }).finally(() => { input.value = '' })
-      }} /><span>파일 선택</span></label></div>
-      {busy && <span role="status"><span className="spinner" /> 요청 처리 중…</span>}
-      {uploadedFile && <span role="status">{uploadedFile} 업로드 완료</span>}
-      <small>메뉴트리 탭에서 내려받은 .xlsx 또는 rows가 담긴 .json을 올리면 화면 수집 없이 TC 생성에 사용합니다. 자료 등록은 필요합니다.</small></div>
-    <label className="tc-field">메뉴트리 선택<select value={selectedMenu || menu?.jobId || ''} disabled={busy || loading} onChange={event => setSelectedMenu(event.target.value)}>
-      {!menuView.history.length && <option value="">작성한 메뉴트리가 없습니다</option>}
-      {menuView.history.map(item => <option key={item.jobId} value={item.jobId}>{item.productName} · {statusLabels[item.status] || item.status} · {item.jobId.slice(0, 8)}</option>)}
-    </select></label>
-    {menu && <p className="menu-job-status">{menu.productName} · {statusLabels[menu.status] || menu.status} · 버전 {menu.revision}{menu.stale ? ' · 원본 변경됨' : ''}</p>}
-    {!ready && !loading && <p className="functional-menu-warning">기능이 포함된 완전한 메뉴트리를 검토·승인한 뒤 생성할 수 있습니다.</p>}
-    {!!features.length && <details className="menu-generation-settings"><summary>기능구분 확인 · {features.length}개 기능</summary>
-      <p>사용자 선택과 원본 기능구분을 우선합니다. 구분이 없으면 로그인을 먼저 확인하고, 5depth 기능명의 마지막 단어가 조회·생성·삭제·등록·수정이면 CRUD, 나머지는 주요기능으로 제안합니다. CRUD는 기능당 16개 시험을 생성합니다.</p>
+      }} /><span>메뉴트리 파일 올리기</span></label>
+      <HelpTip>03에서 받은 메뉴트리 .xlsx 나 rows 가 담긴 .json 을 올리면 화면 수집 없이 TC를 만들 수 있습니다. 01 자료 등록은 필요합니다.</HelpTip>
+      {uploadedFile && <span role="status" className="tc-upload-done">{uploadedFile} 올림</span>}
+    </div>
+    {menu?.stale && <p className="functional-menu-warning">메뉴트리를 만든 뒤 문서가 바뀌었습니다. 03에서 다시 승인하세요.</p>}
+    {!ready && !loading && <p className="functional-menu-warning">{menu && menu.status !== 'APPROVED' ? '이 메뉴트리는 아직 승인되지 않았습니다. 03에서 승인하세요.' : '03에서 기능을 포함해 승인한 메뉴트리가 필요합니다.'}</p>}
+    {!!features.length && <details className="menu-generation-settings"><summary>기능구분 · {features.length}개 기능 <HelpTip>직접 고른 구분과 메뉴트리에 적힌 구분이 먼저입니다. 없으면 로그인 기능인지 보고, 기능명 끝이 조회·생성·삭제·등록·수정이면 CRUD, 나머지는 주요기능으로 제안합니다. 구분에 따라 만들어지는 TC 수가 달라집니다.</HelpTip></summary>
       <div className="tc-feature-list">{features.map(row => <label key={row.rowId}><span>{[...row.menuPath, row.functionName].join(' / ')}<small>{row.menuDescription}</small></span><select aria-label={`${row.functionName} 기능구분`} value={typeFor(row)} disabled={busy || loading} onChange={event => setTypes(current => ({ ...current, [row.rowId]: event.target.value as FeatureType }))}>{featureTypes.map(type => <option key={type}>{type}</option>)}</select></label>)}</div>
     </details>}
-    {authentication?.required&&<div className="tc-field"><p>로그인 필요 설정·문서 근거에 따라 로그인 TC 27개를 포함합니다. 메뉴 배치 여부와 별개이며 로그인 성공 판정을 의미하지 않습니다.</p>{loginUrls.length>0&&<label>로그인 화면 주소<select aria-label="로그인 화면 주소" value={selectedLoginUrl} disabled={busy||loading} onChange={event=>setLoginUrl(event.target.value)}>{loginUrls.map(url=><option key={url} value={url}>{url===authentication.targetUrl?'기본 URL':'설정된 로그인 URL'} · {url}</option>)}</select></label>}<small>주소를 변경했다면 TC 초안을 다시 생성해 적용하세요.</small></div>}
-    <div className="tc-generate-toolbar"><span>{features.length ? `${features.length}개 기능 · 기본 TC ${expectedCount.toLocaleString()}개 + 수집 화면별 조회·검색 확인 TC` : '메뉴트리 선택 필요'}</span><button className="primary-button" disabled={!ready || !tcAvailable || busy || loading} onClick={() => void action(async () => {
+    {authentication?.required&&loginUrls.length>0&&<label className="tc-field"><span>로그인 화면 주소 <HelpTip>로그인이 필요한 제품이라 로그인 TC 27개를 함께 만듭니다. 메뉴 배치와 상관없이 들어가며, 로그인 성공 판정을 뜻하지는 않습니다.</HelpTip></span><select aria-label="로그인 화면 주소" value={selectedLoginUrl} disabled={busy||loading} onChange={event=>setLoginUrl(event.target.value)}>{loginUrls.map(url=><option key={url} value={url}>{url===authentication.targetUrl?'기본 URL':'설정된 로그인 URL'} · {url}</option>)}</select>
+      {!!output?.source?.authentication?.loginUrl&&output?.source?.authentication?.loginUrl!==selectedLoginUrl&&<small className="error-copy">지금 초안과 주소가 다릅니다. TC 초안을 다시 만들어야 적용됩니다.</small>}</label>}
+    <div className="tc-generate-toolbar"><span>{features.length ? `기능 ${features.length}개 · 기본 TC ${expectedCount.toLocaleString()}개` : ''}</span><button className="primary-button" disabled={!ready || !tcAvailable || busy || loading} onClick={() => void action(async () => {
       const featureTypes = Object.fromEntries(features.map(row => [row.rowId, typeFor(row)]))
       const next: SetView = await request(base, { method: 'POST', body: JSON.stringify({ menuJobId: menu!.jobId, featureTypes, loginUrl:authentication?.required?selectedLoginUrl:undefined }) }); setView(next); if(next.set)onGenerated?.(next.set.setId); setSearch(''); setPage(0); setDetail(null)
-    })}>{busy ? '처리 중…' : 'TC 초안 생성'}</button></div>
+    })}>{busy ? '처리 중…' : output ? 'TC 초안 다시 만들기' : 'TC 초안 만들기'}</button></div>
     {output && <>
-      {output.source?.authentication?.required&&<p className="functional-menu-warning">로그인 TC를 먼저 배치했습니다. 로그인 화면: {output.source.authentication.loginUrl || '주소 확인 필요'}. {output.source.authentication.policyNote} 잠금 시험은 전용 계정과 복구 절차를 준비하세요.</p>}
-      <div className="response-heading"><h3>{output.productName} · TC 초안</h3><span className="workspace-badge badge-success">{output.caseCount.toLocaleString()}개 생성 · 시험 미실행</span></div>
-      {view.set?.stale && <p className="functional-menu-warning">원본 메뉴트리나 문서가 변경되었습니다. 이 결과는 이전 초안이며 새 승인본으로 다시 생성해야 합니다.</p>}
+      <div className="section-heading tc-review-heading"><h2>2. TC 검토 · {output.productName} <span className="workspace-badge">{output.caseCount.toLocaleString()}개</span></h2></div>
+      {view.set?.stale && <p className="functional-menu-warning">메뉴트리나 문서가 바뀌었습니다. 이 초안은 이전 기준이니 다시 만들어 주세요.</p>}
+      {output.source?.authentication?.required&&<p className="tc-login-note">로그인 TC가 맨 앞에 있습니다 · 로그인 화면 {output.source.authentication.loginUrl || '주소 확인 필요'} <HelpTip>{output.source.authentication.policyNote} 계정 잠금 시험은 전용 계정과 잠금 해제 방법을 미리 준비하세요.</HelpTip></p>}
       <div className="tc-output-toolbar">
-        <label>생성 이력<select aria-label="TC 생성 이력" value={view.set?.setId || ''} disabled={busy || loading} onChange={event => { const id = event.target.value; void action(async () => { setView(await request(`${base}?set=${encodeURIComponent(id)}`)); setPage(0); setDetail(null) }) }}>{view.history.map(item => <option key={item.setId} value={item.setId}>{new Date(item.createdAt).toLocaleString('ko-KR')} · 메뉴트리 버전 {item.menuRevision}</option>)}</select></label>
-        <button className="quiet-button" disabled={busy || view.set?.stale} onClick={() => void action(async () => { const response = await fetch(`${base}/${view.set!.setId}/download`, { headers: { 'X-Member-Id': memberId } }); if (!response.ok) { const body = await response.json(); throw new Error(body.message || '다운로드 실패') } saveBlob(await response.blob(), `${output.productName}-TC-초안.xlsx`) })}>엑셀 다운로드</button>
+        {view.history.length > 1 && <label>생성 이력<select aria-label="TC 생성 이력" value={view.set?.setId || ''} disabled={busy || loading} onChange={event => { const id = event.target.value; void action(async () => { setView(await request(`${base}?set=${encodeURIComponent(id)}`)); setPage(0); setDetail(null) }) }}>{view.history.map(item => <option key={item.setId} value={item.setId}>{new Date(item.createdAt).toLocaleString('ko-KR')} · 메뉴트리 버전 {item.menuRevision}</option>)}</select></label>}
+        <button className="quiet-button" disabled={busy || view.set?.stale} onClick={() => void action(async () => { const response = await fetch(`${base}/${view.set!.setId}/download`, { headers: { 'X-Member-Id': memberId } }); if (!response.ok) { const body = await response.json(); throw new Error(body.message || '다운로드 실패') } saveBlob(await response.blob(), `${output.productName}-TC-초안.xlsx`) })}>Excel 받기</button>
         <button className="quiet-button" disabled={busy || view.set?.stale} onClick={() => saveBlob(new Blob([JSON.stringify(output, null, 2)], { type: 'application/json' }), `${output.productName}-TC-실행입력.json`)}>실행 입력 JSON</button>
       </div>
       <div className="tc-decision-summary" aria-label="수행 방식">
-        <strong>수행 방식</strong> <span>자동 {(output.decisionSummary?.AUTO || 0).toLocaleString()} · 수동 {(output.decisionSummary?.MANUAL || 0).toLocaleString()} · 제외 {(output.decisionSummary?.EXCLUDED || 0).toLocaleString()}</span>
-        {needsCount > 0 && <span className="functional-menu-warning"> · 자동 중 정보 필요 {needsCount.toLocaleString()}개(이대로 실행하면 모델이 부족한 정보를 추측합니다. 상세 보기 → 시험 자료에 적어 주세요)</span>}
-        <br /><small>{modeHelp}. 공통·추가 증거 TC는 기본 '수동'입니다.</small>
+        <strong>수행 방식</strong> <HelpTip>{modeHelp}. 공통·추가 증거 TC는 처음에 '수동'으로 둡니다.</HelpTip> <span>자동 {(output.decisionSummary?.AUTO || 0).toLocaleString()} · 수동 {(output.decisionSummary?.MANUAL || 0).toLocaleString()} · 제외 {(output.decisionSummary?.EXCLUDED || 0).toLocaleString()}</span>
+        {needsCount > 0 && <><button type="button" className="text-button tc-needs-link" onClick={() => { setModeFilter('NEEDS'); setPage(0) }}>자동 중 정보 필요 {needsCount.toLocaleString()}개</button><HelpTip>이대로 실행하면 모델이 빠진 정보를 추측합니다. 상세 보기 → 시험 자료에 입력값·대상 데이터를 적어 주세요.</HelpTip></>}
       </div>
       <div className="tc-output-toolbar">
         <label>보기<select aria-label="수행 방식으로 거르기" value={modeFilter} onChange={event => { setModeFilter(event.target.value as typeof modeFilter); setPage(0) }}>
@@ -194,21 +192,21 @@ export function MenuTcPanel({ submissionId, memberId, active = true, onGenerated
         <button className="quiet-button" disabled={busy} onClick={() => { setPending(null); setReason('') }}>취소</button>
       </div>}
       {notice && <p role="status" className="response-empty">{notice}</p>}
-      <label className="tc-field">TC 검색<input type="search" value={search} placeholder="기능·시험 항목·품질특성 검색" onChange={event => { setSearch(event.target.value); setPage(0) }} /></label>
-      <div className="tc-table-scroll"><table className="tc-table"><thead><tr>{['TC-ID', '기능 경로', '기능구분', '품질특성', '시험 시나리오', '기대 결과', '수행 방식', '결과', '상세'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>{filtered.slice(activePage * 25, (activePage + 1) * 25).map(tc => <tr key={tc.id}><td>{tc.tcId}</td><td>{tc.featurePath.join(' / ')}</td><td>{tc.featureType}</td><td>{tc.qualityCharacteristic}<br /><small>{tc.subCharacteristic}</small></td><td>{tc.scenario}</td><td>{tc.expectedResult || '실행 전 보완 필요'}</td><td><select aria-label={`${tc.tcId} 수행 방식`} value={modeOf(tc)} disabled={busy || !!view.set?.stale} onChange={event => decide([tc.id], event.target.value as Mode, tc.tcId)}>{(['AUTO', 'MANUAL', 'EXCLUDED'] as Mode[]).map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}</select>{tc.decision?.source === 'USER' && <small> 직접 지정</small>}{modeOf(tc) === 'AUTO' && tc.context && tc.context.status !== 'NOT_NEEDED' && <small className={needsInfo(tc) ? 'error-copy' : ''}><br />{tc.context.status === 'READ_BINDING' ? (tc.executionReadiness === 'READY' ? '조회 근거 연결됨' : '조회 근거 연결 필요') : contextLabels[tc.context.status]}</small>}{tc.decision?.reason && <small><br />{tc.decision.reason}</small>}</td><td>미실행</td><td><button className="quiet-button" onClick={() => setDetail(tc)}>상세 보기</button></td></tr>)}</tbody></table></div>
+      <label className="tc-field">검색<input type="search" value={search} placeholder="TC-ID·기능·시나리오·품질특성" onChange={event => { setSearch(event.target.value); setPage(0) }} /></label>
+      <div className="tc-table-scroll"><table className="tc-table"><thead><tr>{['TC-ID', '기능 경로', '기능구분', '품질특성', '시험 시나리오', '기대 결과', '수행 방식', '상세'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>{filtered.slice(activePage * 25, (activePage + 1) * 25).map(tc => <tr key={tc.id}><td>{tc.tcId}</td><td>{tc.featurePath.join(' / ')}</td><td>{tc.featureType}</td><td>{tc.qualityCharacteristic}<br /><small>{tc.subCharacteristic}</small></td><td>{tc.scenario}</td><td>{tc.expectedResult || '실행 전 보완 필요'}</td><td><select aria-label={`${tc.tcId} 수행 방식`} value={modeOf(tc)} disabled={busy || !!view.set?.stale} onChange={event => decide([tc.id], event.target.value as Mode, tc.tcId)}>{(['AUTO', 'MANUAL', 'EXCLUDED'] as Mode[]).map(mode => <option key={mode} value={mode}>{modeLabels[mode]}</option>)}</select>{tc.decision?.source === 'USER' && <small> 직접 지정</small>}{modeOf(tc) === 'AUTO' && tc.context && tc.context.status !== 'NOT_NEEDED' && <small className={needsInfo(tc) ? 'error-copy' : ''}><br />{tc.context.status === 'READ_BINDING' ? (tc.executionReadiness === 'READY' ? '조회 근거 연결됨' : '조회 근거 연결 필요') : contextLabels[tc.context.status]}</small>}{tc.decision?.reason && <small><br />{tc.decision.reason}</small>}</td><td><button className="quiet-button" onClick={() => setDetail(tc)}>상세 보기</button></td></tr>)}</tbody></table></div>
       <div className="tc-pagination"><button className="quiet-button" disabled={activePage === 0} onClick={() => setPage(activePage - 1)}>이전</button><span aria-live="polite">{activePage + 1} / {pages}쪽 · {filtered.length}개</span><button className="quiet-button" disabled={activePage + 1 >= pages} onClick={() => setPage(activePage + 1)}>다음</button></div>
       {detail && <section className="tc-case-detail" aria-label="TC 상세"><div className="section-heading"><h3>{detail.tcId} · 상세</h3><button className="quiet-button" onClick={() => setDetail(null)}>상세 닫기</button></div><p>{detail.featurePath.join(' → ')} · {detail.scopeDescription}</p><dl><dt>수행 방식</dt><dd>{modeLabels[modeOf(detail)]}{detail.decision?.source === 'USER' ? ' · 직접 지정' : ' · 기본값'}{detail.decision?.reason ? ` · 사유: ${detail.decision.reason}` : ''}</dd><dt>입력·사전조건</dt><dd>{detail.inputs || '보완 필요'}</dd><dt>기대 결과</dt><dd>{detail.expectedResult || '보완 필요'}</dd><dt>실행 절차</dt><dd><ol>{detail.executionPlan.steps.map((step, i) => <li key={i}>{step}</li>)}</ol></dd><dt>실행 시 필요한 정보</dt><dd>{detail.executionPlan.requiredContext.join(' · ') || '없음'}</dd>
         <dt>시험 자료</dt><dd>{modeOf(detail) !== 'AUTO' ? '자동 TC에만 적습니다. 수동 TC는 07 결함 검토에서 결과와 근거를 입력합니다.'
           : detail.context?.status === 'READ_BINDING' ? '조건 입력 없는 조회 TC입니다. 아래 \'조회 실행 명세 근거 연결\'에서 화면·근거를 연결하세요.'
           : !detail.executionPlan.requiredContext.length ? '이 TC는 추가로 필요한 정보가 없습니다.'
           : <div className="tc-context-form">
-            <small>시험원이 정한 입력값·대상 데이터·기대 데이터·계정 역할을 적습니다. 실행 때 모델 계획과 판정에 '시험원이 준 자료'로 함께 전달되며, 관찰 증거로 쓰이지 않습니다. 비밀번호·토큰은 적지 마세요(시험 계정은 화면 수집의 로그인 정보에 저장).</small>
+            <small>입력값·대상 데이터·기대 데이터·계정 역할을 적습니다. 비밀번호·토큰은 적지 마세요. <HelpTip>실행 때 모델 계획과 판정에 '시험원이 준 자료'로 전달되며, 관찰 증거로는 쓰지 않습니다. 시험 계정은 02 화면 수집의 로그인 정보에 저장합니다.</HelpTip></small>
             {detail.executionPlan.requiredContext.map(need => <label key={need} className="tc-field">{need}<textarea rows={2} maxLength={1000} value={contextValues[need] || ''} placeholder="예: 아이디 qa_user01 / 이름 시험계정 / 저장 후 목록 첫 행에 qa_user01 표시" disabled={busy || !!view.set?.stale} onChange={event => { const value = event.target.value; setContextValues(current => ({ ...current, [need]: value })) }} /></label>)}
             <label className="tc-field">추가 메모(선택)<textarea rows={2} maxLength={2000} value={contextNote} disabled={busy || !!view.set?.stale} onChange={event => setContextNote(event.target.value)} /></label>
             <div className="tc-output-toolbar"><button className="primary-button" disabled={busy || !!view.set?.stale} onClick={() => void saveContext(detail)}>시험 자료 저장</button><span>{contextLabels[detail.context?.status || 'MISSING']}</span></div>
           </div>}</dd><dt>적용 조건</dt><dd>{detail.executionPlan.applicability}</dd><dt>결함 작성 예시 · 실제 결함 아님</dt><dd>{detail.defectExample.severity} · {detail.defectExample.summary}<pre>{detail.defectExample.content}</pre></dd></dl><details><summary>생성 규칙·원본 근거</summary><p>{detail.ruleId} · {detail.featureId}</p><pre>{JSON.stringify(detail.evidence, null, 2)}</pre></details></section>}
       {view.set && <ReadBindingsEditor key={`${submissionId}:${view.set.setId}`} submissionId={submissionId} memberId={memberId} setId={view.set.setId} cases={output.testCases} disabled={busy || !!view.set.stale} onSaved={() => load()} />}
-      <p className="response-empty">템플릿 {output.templateVersion} · 로그인 27개 / 주요·부가 9개 / CRUD 기본 16개를 제공합니다. 수집 근거가 있는 조회 화면에는 화면 표시 확인 TC가 추가됩니다. 실행 전 적용 범위를 확인하며 제외 항목도 원본 TC에 남습니다.</p>
+      <small className="tc-template-version">템플릿 {output.templateVersion} · 제외한 TC도 원본에 남습니다.</small>
     </>}
   </section>
 }
