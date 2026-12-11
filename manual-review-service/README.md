@@ -106,10 +106,10 @@ Compose가 요구하는 S3 인증 변수와 내부 토큰도 설정되어 있어
 | --- | --- |
 | `PRODUCT_DESCRIPTION_INTERNAL_TOKEN` | 필수. TMS와 같은 내부 토큰 |
 | `OLLAMA_BASE_URL` | `http://ollama:11434` |
-| `MANUAL_REVIEW_QWEN_MODEL` | `qwen3:4b` |
+| `MANUAL_REVIEW_QWEN_MODEL` | 06 오탈자 검사 로컬 모델. 비우면 `gemma4:26b-a4b-it-qat`(05와 같은 모델, 예전 기본 `qwen3:4b`) |
 | `MANUAL_REVIEW_CLAUDE_MODE` | `mock`(네트워크 미사용·가짜 응답). `real`이면 `ANTHROPIC_API_KEY` 필요, 없으면 호출 시 `CLAUDE_NOT_CONFIGURED` |
 | `ANTHROPIC_API_KEY` | `real` 모드에서만 SDK가 읽는다. 코드·이미지에 넣지 않는다 |
-| `LLM_USE_MANUAL_REVIEW` / `LLM_USE_CRAWL_REVIEW` / `LLM_USE_TC_PLAN` | 비우면 `opus` / `haiku` / `opus`. 로컬 모델 이름:태그(`gemma4:26b-a4b-it-qat`, `qwen3:8b` …)이면 로컬 Ollama, `local` 은 `LLM_MODEL_LOCAL`(비우면 gemma4:26b-a4b-it-qat), `qwen` 은 `LLM_MODEL_QWEN` (모델·배정: `llm_models.py`, 예전 이름 `CLAUDE_USE_*` 도 받음) |
+| `LLM_USE_MANUAL_REVIEW` / `LLM_USE_CRAWL_REVIEW` / `LLM_USE_TC_PLAN` / `LLM_USE_REGRESSION` | 비우면 `opus` / `haiku` / `opus` / `opus`. 로컬 모델 이름:태그(`gemma4:26b-a4b-it-qat`, `qwen3:8b` …)이면 로컬 Ollama, `local` 은 `LLM_MODEL_LOCAL`(비우면 gemma4:26b-a4b-it-qat), `qwen` 은 `LLM_MODEL_QWEN` (모델·배정: `llm_models.py`, 예전 이름 `CLAUDE_USE_*` 도 받음) |
 | `LLM_MODEL_HAIKU` / `_SONNET` / `_OPUS` / `_QWEN` | 비우면 `claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-opus-5-5` / `qwen3.8:27b` |
 | `LLM_OLLAMA_URL` · `LLM_LOCAL_VISION` | 비우면 `OLLAMA_BASE_URL` · 버전 기본값(gemma4·qwen3.8 은 이미지 입력, `true`/`false` 로 강제, 예전 이름 `LLM_QWEN_VISION`) |
 | `LLM_OLLAMA_NUM_CTX` · `LLM_OLLAMA_KEEP_ALIVE` | 모든 로컬 호출의 문맥 길이·유지 시간(ai-service 와 같은 값, 다르면 Ollama 가 모델을 다시 올림) |

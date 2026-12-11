@@ -95,11 +95,19 @@ def extractor_version():
     return digest.hexdigest()
 
 
+# 06 오탈자 검사 로컬 모델. 05 실행·시험 계획과 같은 모델을 써야 Ollama 가 모델을 바꿔 올리지 않는다(docs/LOCAL_LLM_CLOSED_NETWORK.md).
+TYPO_MODEL_DEFAULT = 'gemma4:26b-a4b-it-qat'
+
+
+def typo_model():
+    return os.getenv('MANUAL_REVIEW_QWEN_MODEL') or TYPO_MODEL_DEFAULT
+
+
 def processor_version():
     digest = hashlib.sha256()
     for name in ('app.py', 'review.py', 'ocr_worker.py', 'page_worker.py', 'lifecycle.json'):
         digest.update(Path(__file__).with_name(name).read_bytes())
-    digest.update(os.getenv('MANUAL_REVIEW_QWEN_MODEL', 'qwen3:4b').encode())
+    digest.update(typo_model().encode())
     digest.update(os.getenv('OCR_FORCE_ALL_PAGES', '').encode())
     return digest.hexdigest()
 
@@ -224,7 +232,7 @@ def qwen(text):
     parsed = urlparse(base)
     if parsed.scheme != 'http' or parsed.hostname not in {'ollama', 'localhost', '127.0.0.1', 'host.docker.internal'} or parsed.username or parsed.password:
         raise ValueError('LOCAL_OLLAMA_REQUIRED')
-    model = os.getenv('MANUAL_REVIEW_QWEN_MODEL', 'qwen3:4b')
+    model = typo_model()
     with httpx.Client(timeout=300, trust_env=False) as client:
         response = client.post(base.rstrip('/') + '/api/chat', json={
             'model': model, 'stream': False, 'think': False, 'format': Suggestions.model_json_schema(), 'keep_alive': os.getenv('LLM_OLLAMA_KEEP_ALIVE') or '5m',
@@ -272,7 +280,7 @@ def analyze(body: Analysis):
                 return qwen(text)
             result = review_blocks(extracted['blocks'], suggest, body.asOf)
             result.update({'pageCount': extracted['pageCount'], 'ocrModel': 'PaddleOCR-VL-1.6',
-                           'qwenModel': os.getenv('MANUAL_REVIEW_QWEN_MODEL', 'qwen3:4b'),
+                           'qwenModel': typo_model(),
                            'nativePageCount': len(extracted.get('nativePages', [])),
                            'ocrPageCount': len(extracted.get('ocrPages', []))})
             if extracted.get('imagePages'):

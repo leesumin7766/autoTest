@@ -96,6 +96,14 @@ class ApiTest(unittest.TestCase):
             next_attempt = self.task[:-1] + '2'
             self.assertEqual(200, self.client.post(next_attempt + '/prepare', headers=self.headers, json=self.body).status_code)
 
+    def test_typo_model_defaults_to_the_shared_local_model(self):
+        with patch.dict(os.environ, {'MANUAL_REVIEW_QWEN_MODEL': ''}):
+            self.assertEqual('gemma4:26b-a4b-it-qat', app.typo_model())
+            base = app.processor_version()
+        with patch.dict(os.environ, {'MANUAL_REVIEW_QWEN_MODEL': 'qwen3:4b'}):
+            self.assertEqual('qwen3:4b', app.typo_model())
+            self.assertNotEqual(base, app.processor_version())
+
     def test_prepare_returns_extractor_version_that_ignores_qwen_model(self):
         with patch('app.pdf_information', return_value=3):
             response = self.client.post(self.task + '/prepare', headers=self.headers, json=self.body)

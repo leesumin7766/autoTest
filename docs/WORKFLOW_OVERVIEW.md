@@ -28,7 +28,7 @@
 | 02 화면 수집 | 대상 URL, 로그인 정보 입력 | 화면·메뉴 관찰, 캡처, 수집 메뉴트리 | crawler-service(Playwright), 원격 실행기 | 없음(코드) | 운영 |
 | 03 메뉴트리 | 자동 생성 결과 검토·편집·승인 | 승인 메뉴트리, Excel | TMS, ai-service | Qwen(로컬 Ollama) 또는 외부 LLM(사용자가 직접 전달) | 운영 |
 | 04 TC 생성 | 기능구분 확인, 수행 방식(자동·수동·제외) 지정 | TC 세트, Excel | TMS | 없음(코드·템플릿) | 운영 |
-| 05 시험 실행 | 범위 선택, 실행·중단, 판정 확인 | 실행 이력, P/F/N/A, 화면·API 증거 | TMS 워커, crawler-service, ai-service | Qwen(계획), Jev(판정) | 운영 |
+| 05 시험 실행 | 범위 선택, 실행·중단, 판정 확인 | 실행 이력, P/F/N/A, 화면·API 증거 | TMS 워커, crawler-service, ai-service | 시험 계획 Claude Opus, 조작 계획 로컬 Gemma 4(또는 Claude), 판정 Jev(또는 Claude) | 운영 |
 | 06 매뉴얼 검토 | 검사 항목 선택, 후보 채택·기각 | 매뉴얼·제품설명서 결함 후보 | TMS, manual-review-service | Claude Opus 5.5(배치) | 운영 |
 | 07 결함 검토 | 결함 후보 확정·기각, 수동 TC 판정 입력 | 확정 결함 | — | — | 미구현 |
 | 08 리포트·재시험 | 리포트 작성, 패치 후 재시험 | 기업용 리포트, 재시험 이력 | — | — | 미구현 |
@@ -72,7 +72,7 @@
 
 ### 05 시험 실행
 
-- **흐름**: TC 선택 → 실행 snapshot 고정 → 기능별로 Qwen이 조작을 계획 → Playwright가 실제로 수행 → Jev가 P/F/N/A 판정.
+- **흐름**: TC 선택 → 실행 snapshot 고정 → 기능별로 로컬 Gemma 4(기본, 또는 Claude)가 조작을 계획 → Playwright가 실제로 수행 → Jev가 P/F/N/A 판정.
 - **판정 보류**: 확신이 낮으면 미판정으로 남긴다.
 - **시험 계획(Claude Opus, TC 세트당 1번)**: TC는 템플릿에서 나와 제품과 딱 맞지 않으므로, 실행 전에 기능마다 TC 목록과 02 수집 화면을 LLM(`llm_models.py`의 `tc-plan`, 기본 opus, `LLM_USE_TC_PLAN=qwen3:8b` 등 Qwen 버전이면 로컬)에 보내 TC별로 자동 실행·해당 없음 제안·시험 자료 필요·수동 시험을 정한다. 자동 실행 TC에는 실제 화면 이름으로 쓴 절차·확인 조건을 붙여 실행기에 넘기고(지시일 뿐 증거가 아님), 해당 없음은 N/A "제안"으로 남겨 사람이 확정한다. P/F는 정하지 않는다. TC 생성 화면에서 수행 방식을 직접 정한 TC는 계획보다 우선한다.
 - **수동 TC**: 실행기로 보내지 않고 결과 입력 대기로 둔다.
@@ -107,17 +107,19 @@
 | 모델·서비스 | 어디서 | 하는 일 |
 |---|---|---|
 | Jev (TypeSafe API, 외부) | 01, 05 | 문서 검증, 시험 결과 판정 |
-| Qwen (로컬 Ollama) | 03, 05 | 메뉴트리 자동 생성, 시험 조작 계획 |
+| Gemma 4 `gemma4:26b-a4b-it-qat` (로컬 Ollama, 2026-12-11 Qwen에서 교체) | 05, 06 | 시험 조작 계획(기본), 06 오탈자 검사. 로컬로 돌릴 때의 05 시험 계획 |
 | Claude Opus 5.5 (Anthropic API) | 06 | 매뉴얼·제품설명서 결함 후보 |
 | Claude Opus 5.5 (Anthropic API) | 05 | 시험 계획: TC별 실행·해당 없음·자료 필요·수동과 구체 절차(기능당 1번 호출) |
 | Claude Haiku 5.5 (Anthropic API) | 02 | 화면 수집 중 스스로 판단 못 한 항목 판정(수집 1회당 최대 1번 호출) |
-
-LLM 모델과 용도별 배정은 `manual-review-service/llm_models.py` 한 곳에 있다. 모델은 제공자별 클래스(Anthropic: Haiku·Sonnet·Opus, 로컬 Ollama: Qwen)가 다른 점(모델 ID, 이미지 입력, 서버 측 대체 모델, 호출 방식)만 덮어쓰고, 호출하는 기능은 `structured_call(..., use=)` 하나만 쓴다. 운영에서는 `LLM_USE_<용도>=haiku|sonnet|opus|<Qwen 버전>`로 코드 수정 없이 바꾼다(예: `LLM_USE_TC_PLAN=qwen3:8b`). Qwen은 버전(`qwen3.8:27b` 이미지 입력, `qwen3:8b`·`qwen3:4b` 텍스트만)까지 구분해 등록하고, 화면에도 버전 이름이 표시된다. 로컬 모델은 비용이 없고 외부로 나가지 않지만 느리며(기능 하나씩 처리), 06의 배치는 서비스 안에서 순서대로 처리한다. 05 시험 계획은 모델 판단과 무관하게 결제·충전·구매·환불·회원 탈퇴·외부 발송 TC를 수동(MANUAL)으로 돌리는 안전장치가 있다(조회·내역 기능은 제외).
-
-폐쇄망 로컬 모델(32GB CPU PC 기준 `gemma4:26b-a4b-it-qat` 하나로 통일), Docker 메모리·Ollama 적재 설정과 남은 외부 의존(Jev, Claude)은 `docs/LOCAL_LLM_CLOSED_NETWORK.md`에 정리했다.
+| Claude Opus 5.5 (Anthropic API) | 08 | 결함리포트 분해, 패치 문서의 결함 수정 여부·새 결함 후보(코드 판정 우선) |
 | 외부 LLM(사용자 수동 전달) | 03 | 프롬프트를 사용자가 직접 옮겨 메뉴트리 작성 |
 
-Anthropic 사용량 화면에는 02·06의 Claude 사용분만 나온다. Jev·Qwen 사용분은 그 화면에 나오지 않는다.
+LLM 모델과 용도별 배정은 `manual-review-service/llm_models.py` 한 곳에 있다. 모델은 제공자별 클래스(Anthropic: Haiku·Sonnet·Opus, 로컬 Ollama: Gemma·Qwen 등 이름:태그)가 다른 점(모델 ID, 이미지 입력, 서버 측 대체 모델, 호출 방식)만 덮어쓰고, 호출하는 기능은 `structured_call(..., use=)` 하나만 쓴다. 운영에서는 `LLM_USE_<용도>=haiku|sonnet|opus|<Qwen 버전>`로 코드 수정 없이 바꾼다(예: `LLM_USE_TC_PLAN=gemma4:26b-a4b-it-qat`). Qwen은 버전(`qwen3.8:27b` 이미지 입력, `qwen3:8b`·`qwen3:4b` 텍스트만)까지 구분해 등록하고, 화면에도 버전 이름이 표시된다. 로컬 모델은 비용이 없고 외부로 나가지 않지만 느리며(기능 하나씩 처리), 06의 배치는 서비스 안에서 순서대로 처리한다. 05 시험 계획은 모델 판단과 무관하게 결제·충전·구매·환불·회원 탈퇴·외부 발송 TC를 수동(MANUAL)으로 돌리는 안전장치가 있다(조회·내역 기능은 제외).
+
+
+폐쇄망 로컬 모델(32GB CPU PC 기준 `gemma4:26b-a4b-it-qat` 하나로 통일), Docker 메모리·Ollama 적재 설정과 남은 외부 의존(Jev, Claude)은 `docs/LOCAL_LLM_CLOSED_NETWORK.md`에 정리했다.
+
+Anthropic 사용량 화면에는 02·06의 Claude 사용분만 나온다. Jev·로컬 모델 사용분은 그 화면에 나오지 않는다.
 
 ## 운영 배포
 

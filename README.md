@@ -10,16 +10,17 @@
 | --- | --- | --- | --- |
 | 01 자료 등록 | 문서 6종(상담서·시험합의서·기능리스트·매뉴얼·제품 정보 기재사항·제품설명서) 업로드, 글자 추출, Jev 검증 | Jev | 운영 |
 | 02 화면 수집 | 접속·로그인 테스트(과정 팝업·판정 근거), Playwright 수집, 원격 PC 실행기, 세션 로그인(SSO·2단계 인증), 판단 못 한 항목 검토 | Claude Haiku 5.5(수집당 최대 1회) | 운영 |
-| 03 메뉴트리 | 문서+수집 결과로 기능별 메뉴 경로·설명·근거, 검토·승인·Excel | 로컬 Qwen 또는 사용자가 옮기는 외부 LLM | 운영 |
+| 03 메뉴트리 | 문서+수집 결과로 기능별 메뉴 경로·설명·근거, 검토·승인·Excel | 사용자가 옮기는 외부 LLM(로컬 자동 생성은 숨김) | 운영 |
 | 04 TC 생성 | 템플릿(`menu-tc-v3`) TC, 동작 단위 분리·선행 TC, 수행 방식(자동·수동·제외) | 없음(코드) | 운영 |
-| 05 시험 실행 | 시험 계획 → 조작 계획 → Playwright 수행 → 코드·모델 판정(.9 기준), 선행 TC 실패 시 "시험 불가" | 계획 Claude Opus 5.5, 조작 Qwen 또는 Claude(선택), 판정 Jev 또는 Claude(선택) | 운영 |
+| 05 시험 실행 | 시험 계획 → 조작 계획 → Playwright 수행 → 코드·모델 판정(.9 기준), 선행 TC 실패 시 "시험 불가" | 계획 Claude Opus 5.5, 조작 로컬 Gemma 4 또는 Claude(선택), 판정 Jev 또는 Claude(선택) | 운영 |
 | 06 매뉴얼 검토 | 매뉴얼·제품설명서 결함 후보(오탈자, 참고 자료·화면·시험 결과와 다른 설명, 문서 체크리스트) | Claude Opus 5.5(배치·캐시) | 운영 |
 | 07 결함 검토 | 05 판정·06 후보 확정·기각, 수동 TC 판정 입력 | — | 미구현 |
 | 08 리포트·재시험 | 결함리포트(업체 응답 포함) 분해, 매뉴얼·제품설명서 패치 후 결함 수정 여부·새 결함 후보 대조 ([계획](docs/manual-defect/REGRESSION.md)) | Claude Opus(코드 판정 우선) | 리포트 업로드·결함 대장·문서 패치 대조 화면(2026-12-11), 리포트 양식 확인·프로그램 패치 미구현 |
 
 - **로그인 인증:** 웹 화면은 auth-service 계정·쿠키(JWT)로 로그인합니다. 게이트웨이가 검증한 회원으로 `X-Member-Id`를 다시 넣습니다. 업무 허브 등 외부 프로그램은 사용자별 API 키(`Authorization: Bearer atk_...`)를 씁니다([허브 연동](docs/HUB_API_INTEGRATION.md)).
 - **PC 구분:** 실제 사용 서버는 메인 PC(`210.96.71.206`, 운영 Compose 프로젝트 `autotest-prodverify`, 배포 기록은 [매뉴얼 결함 계획](docs/manual-defect/PLAN.md#배포-기록))입니다. 개발 PC(DESKTOP-JA2IHD6)의 운영 구성(`autotest` 프로젝트, `https://localhost:18443`)은 2026-12-11 이 브랜치(`feat/claude-unified-execution`)로 다시 빌드했습니다(로그인 인증 포함, 계획 모델 `ollama`, `manual-review` 프로필은 켜지 않아 06 매뉴얼 검토는 없음). 되돌리기: 이전 이미지 태그 `*:prod-before-20261211`, DB 백업 `backups/autotest-before-claude-unified-20261211-002736.dump`. 두 PC 모두 `.env`의 `COMPOSE_FILE=docker-compose.yml;docker-compose.prod.yml` 때문에 `docker compose up -d --build`가 그 PC의 운영 서버를 다시 만듭니다. 브랜치 작업을 확인할 때 그대로 실행하지 마세요.
-- **외부 전송:** 06 매뉴얼 검토, 02 수집 검토, 05 시험 계획은 Claude API로 문서·화면 내용을 보냅니다(2026-12-07 결정). 05의 조작 계획·판정을 Claude로 바꾸는 것은 환경변수로 켜는 선택이며 기본은 로컬 Qwen·Jev입니다. 비밀번호는 어떤 모델에도 보내지 않습니다.
+- **로컬 모델(2026-12-11 교체):** 로컬 모델은 `gemma4:26b-a4b-it-qat` 하나로 통일했습니다(05 조작 계획, 로컬로 돌릴 때의 05 시험 계획·06 오탈자 검사). 32GB RAM·GPU 없는 PC에서 Qwen 27B(dense)는 적재 실패·매우 느림이었고, Ollama 는 한 번에 모델 하나만 올려 모델을 바꿀 때마다 13분 재적재가 생기기 때문입니다. 근거·측정값·설정·알려진 문제는 [폐쇄망 로컬 LLM 설정](docs/LOCAL_LLM_CLOSED_NETWORK.md).
+- **외부 전송:** 06 매뉴얼 검토, 02 수집 검토, 05 시험 계획은 Claude API로 문서·화면 내용을 보냅니다(2026-12-07 결정). 05의 조작 계획·판정을 Claude로 바꾸는 것은 환경변수로 켜는 선택이며 기본은 로컬 Gemma·Jev입니다. 08 회귀도 Claude Opus로 리포트·문서를 보냅니다. 비밀번호는 어떤 모델에도 보내지 않습니다.
 
 ### 05 시험 실행의 Claude 선택 (브랜치 `feat/claude-unified-execution`)
 
@@ -75,7 +76,7 @@ npm --prefix frontend run dev:local-prod
 
 **개발 원칙:** `TestCase`는 사람이 검토하는 시험 정의, `실행 정보`는 프로그램이 읽는 수행 명세입니다. 단순 조회는 `execution-spec-v2-read` 단계·부족 정보·준비 검사를 씁니다([구현 구분](docs/code-audit/REVIEW.md), [1차 검증 범위](docs/READ_EXECUTION_SPECIFICATION.md)).
 
-실제 NeoFlow 정상 로그인 한 건은 저장 계정 입력·한 번 제출·대시보드 진입까지 확인했습니다([정상 로그인 실행 계약](docs/SAVED_ACCOUNT_LOGIN_EXECUTION.md), [최초 URL 확인](docs/EXECUTION_INITIAL_ENTRY.md)). 2026-10-27 실행 모델을 `qwen3.8:27b`로 바꾼 기록은 [모델 변경 기록](docs/EXECUTION_MODEL_27B.md)에 있습니다.
+실제 NeoFlow 정상 로그인 한 건은 저장 계정 입력·한 번 제출·대시보드 진입까지 확인했습니다([정상 로그인 실행 계약](docs/SAVED_ACCOUNT_LOGIN_EXECUTION.md), [최초 URL 확인](docs/EXECUTION_INITIAL_ENTRY.md)). 2026-10-27 실행 모델을 `qwen3.8:27b`로 바꾼 기록(2026-12-11 Gemma 4로 다시 교체)은 [모델 변경 기록](docs/EXECUTION_MODEL_27B.md)에 있습니다.
 
 ## 단계별 구현 상세 (2026-10 기록 포함)
 
@@ -129,13 +130,13 @@ UI는 Postman을 참고한 좌측 단계 탐색과 접기·펼치기, 표 페이
 | 문서 사전 점검 | 프로그램의 추출 품질 검사 + Jev의 역할·가독성·제품 일치 판단 |
 | 메뉴트리 작성 | 공통 지침을 외부 LLM에 한 번 등록 → 제품별 프롬프트 전달 → JSON 가져오기·검토. 로컬 자동 생성 버튼은 숨김 |
 | 현재 메뉴트리 TC 생성 | LLM 없이 Java 생성기와 menu-tc-v3.json 템플릿 |
-| 시험 계획 | 실행 전 기능마다 Claude Opus가 TC별 결정과 절차를 만듦(`LLM_USE_TC_PLAN`으로 Qwen 가능). 결제·탈퇴 등은 코드가 수동으로 돌림 |
-| 조작 계획 | 코드 기반 메뉴 이동·조회/단일 조작 완료 기준 + 로컬 Qwen(기본) 또는 Claude(`EXECUTION_PLANNER_PROVIDER=claude`) 보완 계획 |
+| 시험 계획 | 실행 전 기능마다 Claude Opus가 TC별 결정과 절차를 만듦(`LLM_USE_TC_PLAN`으로 로컬 Gemma 가능). 결제·탈퇴 등은 코드가 수동으로 돌림 |
+| 조작 계획 | 코드 기반 메뉴 이동·조회/단일 조작 완료 기준 + 로컬 Gemma 4(기본) 또는 Claude(`EXECUTION_PLANNER_PROVIDER=claude`) 보완 계획 |
 | 실제 수행 | Playwright, 관찰 요소 클릭·입력·선택·허용 링크 이동 |
 | 시험 판정 | 지원되는 조회 화면·검색 동작과 명시적 문구는 코드가 증거를 대조하고, 그 밖의 항목은 Jev(기본) 또는 Claude가 실제 텍스트·수행 기록과 TC 기대 결과를 비교 |
 | 수집 검토·매뉴얼 검토 | 02 판단 못 한 항목은 Claude Haiku, 06 매뉴얼·제품설명서 결함 후보는 Claude Opus. 모델 배정은 `manual-review-service/llm_models.py`의 `LLM_USE_<용도>` |
 
-05 시험 계획·02 수집 검토·06 매뉴얼 검토는 Claude API로 내용을 보냅니다. 05 조작 계획·판정은 설정한 경우에만 Claude로 보내며, 로컬 Qwen과 Claude 사이 자동 대체는 없습니다. **Jev 자체도 외부 TypeSafe API이므로 완전한 오프라인 구성은 아닙니다.** 비밀번호는 어떤 모델에도 전달하지 않습니다. 기존 LLM TC API와 제품 설명 PDF 코드는 별도로 보존하며 PDF 신규 생성·재출력은 기본 비활성화합니다.
+05 시험 계획·02 수집 검토·06 매뉴얼 검토는 Claude API로 내용을 보냅니다. 05 조작 계획·판정은 설정한 경우에만 Claude로 보내며, 로컬 모델과 Claude 사이 자동 대체는 없습니다. **Jev 자체도 외부 TypeSafe API이므로 완전한 오프라인 구성은 아닙니다.** 비밀번호는 어떤 모델에도 전달하지 않습니다. 기존 LLM TC API와 제품 설명 PDF 코드는 별도로 보존하며 PDF 신규 생성·재출력은 기본 비활성화합니다.
 
 ## 주요 기능과 현재 제약
 
@@ -209,11 +210,11 @@ F는 결함 후보이며 담당자 검토가 필요합니다. 06/07에서 사유
 | test-management-service | 8082 | 문서·메뉴·TC·실행 이력 및 실제 워커 |
 | test-execution-service | 8083 | 골격. 현재 실행 워커는 TMS에 있음 |
 | report-service | 8084 | 리포트 골격 |
-| ai-service | 8005 | 문서 접수·Jev 검사·메뉴/문서 생성, 05 조작 계획(Qwen/Claude)·판정(Jev/Claude) |
+| ai-service | 8005 | 문서 접수·Jev 검사·메뉴/문서 생성, 05 조작 계획(Gemma/Claude)·판정(Jev/Claude) |
 | manual-review-service | 없음(내부망) | 06 매뉴얼 검토·05 시험 계획·02 수집 검토(Claude), 문서 OCR. `COMPOSE_PROFILES=manual-review` |
 | caddy(운영 구성) | 443/80, 이 PC 18443 | HTTPS 단일 진입점. 운영 구성에서는 위 내부 포트를 열지 않음 |
 | crawler-service | 8006 | Playwright 수집·접속 검사·TC 브라우저 수행 |
-| Ollama | 21434 → 내부 11434 | 로컬 Qwen |
+| Ollama | 21434 → 내부 11434 | 로컬 모델(`gemma4:26b-a4b-it-qat`, 한 번에 하나만 적재) |
 | PostgreSQL 16 + pgvector | 5432 | 운영 autotest, 격리 테스트 autotest_test |
 | SeaweedFS | 8333 / 8334 / 9333 | S3 / S3 gRPC / Master |
 
@@ -287,7 +288,7 @@ autoTest 는 **서버 한 대**에서 Docker 로 돌고, 사용자는 브라우�
 2. **운영 구성으로 전환**: [운영 배포](docs/PRODUCTION_DEPLOYMENT.md) 4장 순서. 요약:
    - DB 백업(`pg_dump -Fc` 를 컨테이너 안에서 만들고 꺼냄. PowerShell `>` 로 리다이렉트하지 않음)
    - 기존 볼륨의 DB 비밀번호를 `ALTER USER` 로 먼저 변경
-   - `.env` 에 `AUTOTEST_SITE_ADDRESS`(서버 IP·사내 이름, 쉼표로 여러 개), `DB_PASSWORD`, `OLLAMA_MODELS`(예: `qwen3:4b`, 메모리가 되면 `qwen3.8:27b`) 추가. 매뉴얼 검토를 쓰려면 `COMPOSE_PROFILES=manual-review`
+   - `.env` 에 `AUTOTEST_SITE_ADDRESS`(서버 IP·사내 이름, 쉼표로 여러 개), `DB_PASSWORD`, `OLLAMA_MODELS`(기본 `gemma4:26b-a4b-it-qat`, Docker 메모리 28GB 이상) 추가. 매뉴얼 검토를 쓰려면 `COMPOSE_PROFILES=manual-review`
    - `.env` 의 `COMPOSE_FILE=docker-compose.yml;docker-compose.prod.yml`, `COMPOSE_PATH_SEPARATOR=;` 로 두면 `docker compose up -d --build` 만으로 운영 구성이 된다(개발 구성 오실행 방지)
    - 개발 구성에서 넘어올 때 생기던 '로그인 정보 저장 실패'는 이미지·일회성 초기화로 자동 해결된다([8-2](docs/PRODUCTION_DEPLOYMENT.md))
 3. **서버 PC 설정**(관리자): 방화벽 443·80 을 개인(Private) 프로필에서만 허용, IP 고정(DHCP 예약), **절전 해제**, Docker Desktop 자동 시작. 절전 상태가 길면 12시간짜리 내부 인증서 갱신이 밀려 '인증서 만료'가 날 수 있다(그때는 1~2분 뒤 새로고침 또는 `docker compose restart caddy`).
@@ -319,12 +320,16 @@ PRODUCT_DESCRIPTION_INTERNAL_TOKEN=your-long-random-internal-token
 TYPESAFE_API_KEY=your-typesafe-key
 PRODUCT_DESCRIPTION_GENERATION_ENABLED=false
 
-# 기존 문서·메뉴 생성 설정. 시험 실행 Qwen 경로는 이 설정과 별도이다.
+# 기존 문서·메뉴 생성 설정. 시험 실행 로컬 모델은 이 설정과 별도이다.
 LLM_MODE=real
 LLM_PROVIDER=ollama
 LLM_MODEL=qwen3:4b
-# 시험 실행 모델: 위 생성 설정과 별도
-EXECUTION_QWEN_MODEL=qwen3.8:27b
+# 시험 실행 로컬 모델: 위 생성 설정과 별도(예전 이름 EXECUTION_QWEN_MODEL)
+EXECUTION_LOCAL_MODEL=gemma4:26b-a4b-it-qat
+# CPU 로컬 모델 시간 한도(docs/LOCAL_LLM_CLOSED_NETWORK.md)
+EXECUTION_ROUND_TIMEOUT_SECONDS=900
+EXECUTION_CASE_TIMEOUT_SECONDS=3600
+EXECUTION_FEATURE_TIMEOUT_MINUTES=240
 
 # Claude(06 매뉴얼 검토·05 시험 계획·02 수집 검토, 선택 시 05 조작·판정)
 ANTHROPIC_API_KEY=
@@ -336,15 +341,14 @@ EXECUTION_JUDGE_PROVIDER=jev
 
 전체 항목과 설명은 [.env.prod.example](.env.prod.example)에 있습니다.
 
-Compose 기본 LLM_MODE는 mock이므로 실제 문서·메뉴 생성에 쓸 때 명시적으로 바꿉니다. `MANUAL_REVIEW_CLAUDE_MODE`도 기본 mock(네트워크 없음)입니다. 시험 실행은 기본 로컬 Qwen 경로이며 Jev 판정이면 Jev 키, Claude 계획·판정이면 `ANTHROPIC_API_KEY`가 필요합니다. DB 개발 계정은 Compose의 test/test, DB는 autotest입니다. S3_BUCKET을 .env에 적는 것만으로 저장 버킷이 바뀌지는 않습니다.
+Compose 기본 LLM_MODE는 mock이므로 실제 문서·메뉴 생성에 쓸 때 명시적으로 바꿉니다. `MANUAL_REVIEW_CLAUDE_MODE`도 기본 mock(네트워크 없음)입니다. 시험 실행은 기본 로컬 Gemma 경로이며 Jev 판정이면 Jev 키, Claude 계획·판정이면 `ANTHROPIC_API_KEY`가 필요합니다. DB 개발 계정은 Compose의 test/test, DB는 autotest입니다. S3_BUCKET을 .env에 적는 것만으로 저장 버킷이 바뀌지는 않습니다.
 
 ```powershell
 # 루트에서 실행. TMS/Gateway 이미지는 미리 만든 JAR을 복사한다.
 # auth/report/test-execution Dockerfile에는 별도 Gradle 빌드 단계가 있다.
 .\gradlew.bat :auth-service:bootJar :test-management-service:bootJar :test-execution-service:bootJar :report-service:bootJar :api-gateway:bootJar
 docker compose up -d --build
-docker compose exec ollama ollama pull qwen3:4b
-docker compose exec ollama ollama pull qwen3.8:27b
+docker compose exec ollama ollama pull gemma4:26b-a4b-it-qat
 curl.exe http://localhost:8082/actuator/health
 ```
 
@@ -357,9 +361,9 @@ npm run dev --prefix frontend -- --host 127.0.0.1 --port 4173
 
 브라우저 주소는 http://127.0.0.1:4173이며 포트를 지정하지 않은 Vite 기본은 5173입니다. 호스트 Ollama와 충돌하지 않도록 컨테이너 API는 http://localhost:21434로 노출합니다.
 
-시험 실행은 AI 컨테이너의 EXECUTION_QWEN_MODEL(기본 qwen3.8:27b), OLLAMA_BASE_URL, CRAWLER_SERVICE_URL, MANAGEMENT_SERVICE_URL, EXECUTION_JEV_MIN_CONFIDENCE(기본 .9)를 사용합니다. 실행 모델은 `docker compose exec ollama ollama pull qwen3.8:27b`로 준비합니다. **추가 변수는 현재 Compose가 모두 전달하지 않으므로** 기본값을 바꾸려면 Compose environment/override에 명시합니다. 모델 설치 확인은 실제 추론 성공과 다릅니다. TMS의 execution.worker.enabled=false는 격리 테스트에서 자동 소비를 막을 때 사용합니다.
+시험 실행은 AI 컨테이너의 EXECUTION_LOCAL_MODEL(기본 gemma4:26b-a4b-it-qat, 예전 이름 EXECUTION_QWEN_MODEL), OLLAMA_BASE_URL, CRAWLER_SERVICE_URL, MANAGEMENT_SERVICE_URL, EXECUTION_JEV_MIN_CONFIDENCE(기본 .9)를 사용합니다. 실행 모델은 `docker compose exec ollama ollama pull gemma4:26b-a4b-it-qat`로 준비합니다(폐쇄망은 모델 볼륨 복사). **추가 변수는 현재 Compose가 모두 전달하지 않으므로** 기본값을 바꾸려면 Compose environment/override에 명시합니다. 모델 설치 확인은 실제 추론 성공과 다릅니다. TMS의 execution.worker.enabled=false는 격리 테스트에서 자동 소비를 막을 때 사용합니다.
 
-과거 Qwen 8B 검증은 [2026-10-23 기록](docs/EXECUTION_V3_2026-10-23.md), 현재 27B·인증 상태·실제 로그인은 [2026-10-27 기록](docs/EXECUTION_MODEL_27B.md)을 참고합니다. 명시적 문구 검증과 Jev 의미 판정은 구분하며, 포괄적 기대 결과는 검토 필요로 남을 수 있습니다.
+과거 Qwen 8B 검증은 [2026-10-23 기록](docs/EXECUTION_V3_2026-10-23.md), Qwen 27B·인증 상태·실제 로그인은 [2026-10-27 기록](docs/EXECUTION_MODEL_27B.md), 현재 Gemma 4 측정·설정은 [폐쇄망 로컬 LLM 설정](docs/LOCAL_LLM_CLOSED_NETWORK.md)을 참고합니다. 명시적 문구 검증과 Jev 의미 판정은 구분하며, 포괄적 기대 결과는 검토 필요로 남을 수 있습니다.
 
 ### 변경 반영과 데이터 보존
 
@@ -401,7 +405,7 @@ AI·crawler 테스트는 조작 실패·범위·취소·낮은 confidence를, DB
 
 메뉴 샘플 4개 제품의 435개 기능에서 TC 4,277건을 생성·검증한 기록은 output/menu-tc-samples/에 있습니다. 재현 명령은 .\gradlew.bat :test-management-service:generateMenuTcSamples이며 입력은 sample/menu sample/menu sample.xlsx입니다. 과거 결과 수는 다른 입력·이후 버전의 품질을 보증하지 않습니다.
 
-실제 로컬 Qwen·Playwright·Jev 합성 시험 기록:
+실제 로컬 Qwen·Playwright·Jev 합성 시험 기록(Gemma 교체 전, 기록):
 
 | 시험 | 관찰된 처리 | 시간 |
 | --- | --- | --- |
@@ -419,6 +423,7 @@ AI·crawler 테스트는 조작 실패·범위·취소·낮은 confidence를, DB
 
 2026-12-11 기준:
 
+1. **로컬 Gemma 실행 확인:** 시험 계정 확인 후 05 TC 재실행(1차는 `LOGIN_FAILED`), TC당 수십 분인 CPU 속도 대책(프롬프트 축소, 정해진 절차는 LLM 없이 실행). 폐쇄망 전환 시 Jev·Claude 단계의 로컬 대체([설정 문서](docs/LOCAL_LLM_CLOSED_NETWORK.md#알려진-문제)).
 1. **08 회귀:** 결함리포트 양식 샘플로 분해 확인, 다음 차수 리포트 내보내기, 이후 프로그램 패치 대조. 07은 보류.
 1. **07 결함 검토·08 리포트 화면:** 05 판정과 06 후보를 한곳에서 확정·기각하고 수동 TC 판정을 입력. 현재는 05 화면 안의 판정 검토와 Markdown 보고서 초안만 있습니다.
 2. **05 Claude 실행 실측:** 실제 제품 TC로 Qwen·Claude 계획과 Jev·Claude 판정 비교, 단계 조작 모델(Haiku)의 시간·비용 측정. 실제 제품 화면을 외부로 보내는 범위는 회사 정책 확인 후.

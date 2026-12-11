@@ -32,7 +32,7 @@ Ollama 는 `OLLAMA_MAX_LOADED_MODELS=1` 이라 다른 모델을 부르면 지금
 | Ollama 적재 한도·유지 | `OLLAMA_LOAD_TIMEOUT=30m`, `OLLAMA_KEEP_ALIVE=24h`, `OLLAMA_CONTEXT_LENGTH=16384` | `docker-compose.yml` 의 `ollama` |
 | 05 실행 모델 | `EXECUTION_LOCAL_MODEL` (비우면 gemma4:26b-a4b-it-qat, 예전 이름 `EXECUTION_QWEN_MODEL`) | ai-service |
 | 05 시험 계획 등 | `LLM_USE_TC_PLAN=gemma4:26b-a4b-it-qat` (용도별 `LLM_USE_<용도>`, `local` 은 `LLM_MODEL_LOCAL`) | manual-review-service, `llm_models.py` |
-| 06 오탈자 검사 | `MANUAL_REVIEW_QWEN_MODEL` 을 같은 모델로 | manual-review-service |
+| 06 오탈자 검사 | `MANUAL_REVIEW_QWEN_MODEL` (비우면 같은 gemma4 모델, 2026-12-11 기본값 변경) | manual-review-service |
 | 05 실행 시간 한도 | `EXECUTION_ROUND_TIMEOUT_SECONDS`(기본 300) · `EXECUTION_CASE_TIMEOUT_SECONDS`(기본 900) → 로컬 900 · 3600, TMS `EXECUTION_FEATURE_TIMEOUT_MINUTES`(기본 18) → 240 | ai-service, test-management-service |
 | 모든 로컬 호출 공통 | `LLM_OLLAMA_NUM_CTX=16384`, `LLM_OLLAMA_KEEP_ALIVE=24h` | ai-service, manual-review-service |
 

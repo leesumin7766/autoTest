@@ -231,7 +231,8 @@ services:
     environment:
       PRODUCT_DESCRIPTION_INTERNAL_TOKEN: ${PRODUCT_DESCRIPTION_INTERNAL_TOKEN:?Set internal token}
       OLLAMA_BASE_URL: http://ollama:11434
-      MANUAL_REVIEW_QWEN_MODEL: ${MANUAL_REVIEW_QWEN_MODEL:-qwen3:4b}
+      # 06 오탈자 검사 로컬 모델. 비우면 gemma4:26b-a4b-it-qat(05와 같은 모델이라 Ollama 가 모델을 바꿔 올리지 않음). 예전 기본 qwen3:4b.
+      MANUAL_REVIEW_QWEN_MODEL: ${MANUAL_REVIEW_QWEN_MODEL:-}
       # Claude: mock (default, no network) or real. ANTHROPIC_API_KEY is read only in real mode. CLAUDE_API_KEY in .env is accepted as the same key.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-${CLAUDE_API_KEY:-}}
       MANUAL_REVIEW_CLAUDE_MODE: ${MANUAL_REVIEW_CLAUDE_MODE:-mock}
