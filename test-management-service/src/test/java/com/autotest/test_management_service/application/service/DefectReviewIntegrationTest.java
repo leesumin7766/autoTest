@@ -346,7 +346,7 @@ class DefectReviewIntegrationTest {
     /** 02 수집 작업(완료, 수집 페이지 1건)을 넣고 작업 id 를 돌려준다 */
     private UUID crawl(UUID submission,long member)throws Exception{
         var crawl=UUID.randomUUID();
-        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,execution_mode,purpose,page_count) VALUES(?,?,?,'COMPLETED','{\"targetUrl\":\"https://example.test\"}'::jsonb,'test','LOCAL','CRAWL',1)",
+        jdbc.update("INSERT INTO playwright_crawl_jobs(crawl_result,job_id,submission_id,member_id,status,setup_snapshot,document_digest,execution_mode,purpose,page_count) VALUES('{\"coverageStatus\":\"COMPLETE\"}'::jsonb,?,?,?,'COMPLETED','{\"targetUrl\":\"https://example.test\"}'::jsonb,'test','LOCAL','CRAWL',1)",
             crawl,submission,member);
         jdbc.update("INSERT INTO playwright_crawl_pages(job_id,page_index,url,title,body_text,elements,links,screenshot) VALUES(?,0,'https://example.test/login','로그인 화면','아이디 비밀번호 로그인','[]'::jsonb,'[]'::jsonb,?)",
             crawl,new byte[]{1});

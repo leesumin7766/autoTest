@@ -400,16 +400,11 @@ public class ManualReviewService {
     }
     /** 02 화면 수집 중 가장 최근 것: 이 제출·이 사용자의 완료된 CRAWL 작업이고 수집 페이지가 1건 이상인 것 */
     private UUID latestCrawl(UUID id,long member){
-        var rows=jdbc.query("""
-            SELECT j.job_id FROM playwright_crawl_jobs j
-            WHERE j.submission_id=? AND j.member_id=? AND j.purpose='CRAWL' AND j.status='COMPLETED'
-              AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id)
-            ORDER BY j.created_at DESC LIMIT 1
-            """,(rs,n)->rs.getObject(1,UUID.class),id,member);
+        var rows=jdbc.query("SELECT j.job_id FROM playwright_crawl_jobs j WHERE j.submission_id=? AND j.member_id=? AND "+com.autotest.test_management_service.application.crawler.CrawlUsage.usable("j")+" AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id) ORDER BY j.created_at DESC LIMIT 1",(rs,n)->rs.getObject(1,UUID.class),id,member);
         return rows.isEmpty()?null:rows.getFirst();
     }
     private boolean crawlCompleted(UUID id,long member,String crawl){
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND member_id=? AND purpose='CRAWL' AND status='COMPLETED')",
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND member_id=? AND "+com.autotest.test_management_service.application.crawler.CrawlUsage.usable("")+")",
             Boolean.class,UUID.fromString(crawl),id,member));
     }
     private UUID latestApprovedMenu(UUID id){

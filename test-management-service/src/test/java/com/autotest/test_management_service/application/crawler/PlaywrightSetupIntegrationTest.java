@@ -505,7 +505,7 @@ class PlaywrightSetupIntegrationTest {
     }
     @Test void integratedFunctionalMenuValidatesEvidenceReviewsAndExportsSixColumns() throws Exception {
         UUID crawl=UUID.randomUUID();String digest=jdbc.queryForObject("SELECT verified_document_digest FROM submission_ai_deliveries WHERE submission_id=?",String.class,id);
-        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,page_count,execution_mode,purpose) VALUES (?,?,8101,'COMPLETED','{}'::jsonb,?,1,'LOCAL','CRAWL')",crawl,id,digest);
+        jdbc.update("INSERT INTO playwright_crawl_jobs(crawl_result,job_id,submission_id,member_id,status,setup_snapshot,document_digest,page_count,execution_mode,purpose) VALUES ('{\"coverageStatus\":\"COMPLETE\"}'::jsonb,?,?,8101,'COMPLETED','{}'::jsonb,?,1,'LOCAL','CRAWL')",crawl,id,digest);
         String key="d".repeat(64);
         var nav=mapper.createArrayNode();nav.addObject().put("kind","BUTTON").put("menuKey",key).put("location","HEADER").putArray("path").add("도움말");
         jdbc.update("INSERT INTO playwright_crawl_pages(job_id,page_index,url,title,body_text,elements,links,screenshot,navigation) VALUES (?,0,'https://test.example/','Test','도움말을 조회할 수 있습니다.','[]'::jsonb,'[]'::jsonb,?,?::jsonb)",crawl,new byte[]{(byte)255,(byte)216,(byte)255},nav.toString());

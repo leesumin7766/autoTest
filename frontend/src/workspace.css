@@ -371,3 +371,9 @@
 .workspace .menu-rules { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .workspace .menu-include-note { font-size: 12px; color: #6b7280; }
 .workspace .help-tip-text ol { margin: 6px 0; padding-left: 18px; }
+
+/* 02 수집 결과: 03·04·06 에 쓸지, 지울지 */
+.workspace .crawl-usage { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 14px; border: 1px solid #fcd34d; border-radius: 8px; background: #fffbeb; font-size: 13px; color: #374151; }
+.workspace .crawl-usage.is-used { border-color: #e5e7eb; background: #f9fafb; }
+.workspace .crawl-usage > span { flex: 1 1 260px; }
+.workspace .crawl-usage > small { flex-basis: 100%; font-size: 12px; color: #6b7280; }

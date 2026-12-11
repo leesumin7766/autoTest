@@ -64,7 +64,7 @@ public class TcPlanService {
 
     /** The newest completed 02 crawl with captured screens; the plan reads its screens. Null when there is none. */
     private UUID latestCrawl(UUID submission,long member){
-        var crawl=jdbc.query("SELECT j.job_id FROM playwright_crawl_jobs j WHERE j.submission_id=? AND j.member_id=? AND j.purpose='CRAWL' AND j.status='COMPLETED' AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id) ORDER BY j.created_at DESC LIMIT 1",
+        var crawl=jdbc.query("SELECT j.job_id FROM playwright_crawl_jobs j WHERE j.submission_id=? AND j.member_id=? AND "+com.autotest.test_management_service.application.crawler.CrawlUsage.usable("j")+" AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id) ORDER BY j.created_at DESC LIMIT 1",
             (rs,n)->UUID.fromString(rs.getString(1)),submission,member);
         return crawl.isEmpty()?null:crawl.getFirst();
     }

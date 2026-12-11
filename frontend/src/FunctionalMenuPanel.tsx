@@ -13,7 +13,7 @@ type Job = { jobId: string; crawlJobId: string; productName: string; status: str
   targetUrl?: string
   webStructure?: { version: string; nodes: { path: string[]; kind: string; depthReviewRequired?: boolean }[] }
   errorCode?: string; warnings: string[]; sources: Source[]; progress?: { completed: number; total: number }; output?: { rows: Row[]; coverageReport?: { documentSourceCount:number; referencedDocumentSourceCount:number; note:string; unreferencedDocumentSources:{sourceId:string;filename:string;role:string}[] }; completionStatus?: string; issueCount?: number; diagnosticsTruncated?: boolean; issues?: { sourceId?: string; segmentStart?: number; code: string; rowIndex?: number; proposedRow?: unknown; expectedSpanIds?: string[]; fields?: unknown }[] } }
-type View = { job: Job | null; history: { jobId: string; productName: string; status: string }[]; crawls: { jobId: string; pageCount: number; createdAt: string; targetUrl?: string }[] }
+type View = { job: Job | null; history: { jobId: string; productName: string; status: string }[]; crawls: { jobId: string; pageCount: number; createdAt: string; targetUrl?: string; complete?: boolean }[] }
 const locations: Record<string,string> = { HEADER: '상단', FOOTER: '하단', SIDEBAR: '측면', CONTENT: '본문·탭', UNKNOWN: '미분류' }
 const verification: Record<string,string> = { UNVERIFIED:'근거 미확인 · 사용자 판단 필요', DOCUMENT_ONLY:'문서 근거 확인 · 화면 연결 미확인', SCREEN_OBSERVED:'화면에서 발견', MATCH_PROPOSED:'문서·화면 연결 제안', INCOMPLETE:'화면 확인 불완전' }
 // 서버가 모든 초안에 붙이는 안내. 경고가 아니므로 화면에서는 제목 옆 ? 로 옮긴다
@@ -83,7 +83,7 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
         예전 v1 규칙을 등록해 두었다면 이 파일로 바꾸세요. 버전이 다르면 LLM이 갱신을 요청합니다.</HelpTip></p>
     <div className="playwright-grid"><label>제품명<input value={product} maxLength={120} placeholder="예: 업무노트 v1.0" onChange={event=>setProduct(event.target.value)} disabled={busy||running} /></label>
       <label>사용할 화면 수집<select value={crawl || view.crawls[0]?.jobId || ''} disabled={busy||running} onChange={event=>setCrawl(event.target.value)}>
-        {!view.crawls.length && <option value="">02 화면 수집을 먼저 완료하세요</option>}{view.crawls.map(item=><option key={item.jobId} value={item.jobId}>{item.targetUrl} · {new Date(item.createdAt).toLocaleString()} · {item.pageCount}개 화면</option>)}
+        {!view.crawls.length && <option value="">사용할 02 화면 수집이 없습니다</option>}{view.crawls.map(item=><option key={item.jobId} value={item.jobId}>{item.targetUrl} · {new Date(item.createdAt).toLocaleString()} · {item.pageCount}개 화면{item.complete===false?' · 미완료':''}</option>)}
       </select></label></div>
     <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy||running||dirty||!product.trim()||!view.crawls.length} onClick={()=>void action(()=>start('EXTERNAL'))}>프롬프트 만들기</button>
       <button type="button" disabled={busy||dirty} onClick={()=>void action(()=>refresh())}>새로고침</button></div>

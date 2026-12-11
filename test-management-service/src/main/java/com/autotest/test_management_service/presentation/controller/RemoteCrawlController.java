@@ -74,6 +74,15 @@ public class RemoteCrawlController {
     public ResponseEntity<?> cancel(@PathVariable UUID submission,@PathVariable UUID job,@RequestHeader("X-Member-Id") long member) {
         service.cancel(submission,member,job); return response(service.status(submission,member));
     }
+    @PutMapping("/api/submissions/{submission}/playwright-crawls/{job}/usage")
+    public ResponseEntity<?> usage(@PathVariable UUID submission,@PathVariable UUID job,@RequestHeader("X-Member-Id") long member,@RequestBody UsageRequest request) {
+        return response(service.usage(submission,member,job,Boolean.TRUE.equals(request.use())));
+    }
+    @DeleteMapping("/api/submissions/{submission}/playwright-crawls/{job}")
+    public ResponseEntity<?> delete(@PathVariable UUID submission,@PathVariable UUID job,@RequestHeader("X-Member-Id") long member) {
+        return response(service.delete(submission,member,job));
+    }
+    public record UsageRequest(Boolean use) { }
     @GetMapping("/api/submissions/{submission}/playwright-crawls/{job}/pages/{index}")
     public ResponseEntity<JsonNode> evidence(@PathVariable UUID submission,@PathVariable UUID job,@PathVariable int index,@RequestHeader("X-Member-Id") long member) {
         return response(service.evidence(submission,member,job,index));

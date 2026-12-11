@@ -228,13 +228,31 @@ public class RemoteCrawlService {
         }
         return status(submission,member);
     }
+    /** 완료된 02 수집을 03·04·06 에 쓸지 정한다. 미완료 수집은 사용자가 '사용'을 골라야 쓰인다 */
+    public ObjectNode usage(UUID submission,long member,UUID job,boolean use) {
+        owner(submission,member);
+        int changed=jdbc.update("UPDATE playwright_crawl_jobs SET usage_decision=?,updated_at=now() WHERE job_id=? AND submission_id=? AND purpose='CRAWL' AND status='COMPLETED'",use?"USE":"SKIP",job,submission);
+        if(changed==0) throw error(HttpStatus.NOT_FOUND,"CRAWL_NOT_FOUND","완료된 화면 수집을 찾을 수 없습니다.");
+        return status(submission,member);
+    }
+    /** 02 수집 기록과 저장한 화면을 지운다. 진행 중이거나 이미 메뉴트리·TC 계획·매뉴얼 검토에 쓰인 수집은 지우지 않는다 */
+    public ObjectNode delete(UUID submission,long member,UUID job) {
+        owner(submission,member);
+        var rows=jdbc.query("SELECT j.status,"+CrawlUsage.inUse("j.job_id")+" FROM playwright_crawl_jobs j WHERE j.job_id=? AND j.submission_id=? AND j.purpose='CRAWL'",
+                (rs,n)->new Object[]{rs.getString(1),rs.getBoolean(2)},job,submission);
+        if(rows.isEmpty()) throw error(HttpStatus.NOT_FOUND,"CRAWL_NOT_FOUND","화면 수집을 찾을 수 없습니다.");
+        if(Set.of("QUEUED","RUNNING").contains((String)rows.getFirst()[0])) throw error(HttpStatus.CONFLICT,"CRAWL_ACTIVE","진행 중인 수집은 먼저 중단하세요.");
+        if((Boolean)rows.getFirst()[1]) throw error(HttpStatus.CONFLICT,"CRAWL_IN_USE","메뉴트리·TC 계획·매뉴얼 검토에 쓰인 수집은 지울 수 없습니다. 대신 '사용 안 함'으로 바꾸세요.");
+        jdbc.update("DELETE FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=?",job,submission);
+        return status(submission,member);
+    }
     public ObjectNode status(UUID submission,long member) {
         owner(submission,member); recover();
         var rows=jdbc.query("""
                 SELECT j.job_id,j.status,j.page_count,j.screenshot_bytes,j.error_code,j.stop_reason,j.purpose,j.execution_mode,j.created_at,j.updated_at,j.check_result,j.crawl_result,
-                       j.check_trace IS NOT NULL AS has_trace,COALESCE(a.name,'현재 서버') AS agent_name FROM playwright_crawl_jobs j LEFT JOIN crawl_agents a USING(agent_id)
+                       j.check_trace IS NOT NULL AS has_trace,COALESCE(a.name,'현재 서버') AS agent_name,j.usage_decision,%s AS usable,%s AS in_use FROM playwright_crawl_jobs j LEFT JOIN crawl_agents a USING(agent_id)
                 WHERE submission_id=? ORDER BY j.created_at DESC
-                """,(rs,n)->{
+                """.formatted(CrawlUsage.usable("j"),CrawlUsage.inUse("j.job_id")),(rs,n)->{
                     ObjectNode value=mapper.createObjectNode();
                     value.put("jobId",rs.getString("job_id")); value.put("status",rs.getString("status"));
                     value.put("agentName",rs.getString("agent_name")); value.put("pageCount",rs.getInt("page_count"));
@@ -245,6 +263,7 @@ public class RemoteCrawlService {
                     value.set("crawlResult",rs.getString("crawl_result")==null?mapper.nullNode():parse(rs.getString("crawl_result")));
                     value.put("elapsedMs",elapsed(value));
                     value.put("hasTrace",rs.getBoolean("has_trace"));
+                    value.put("usageDecision",rs.getString("usage_decision"));value.put("usable",rs.getBoolean("usable"));value.put("inUse",rs.getBoolean("in_use"));
                     value.put("resumeAvailable","CRAWL".equals(rs.getString("purpose"))&&!Set.of("QUEUED","RUNNING").contains(rs.getString("status"))&&rs.getInt("page_count")<500&&rs.getLong("screenshot_bytes")<64L*1024*1024&&(!"COMPLETED".equals(rs.getString("status"))||!"DONE".equals(rs.getString("stop_reason"))||"INCOMPLETE".equals(value.path("crawlResult").path("coverageStatus").asText())));
                     return value;
                 },submission);

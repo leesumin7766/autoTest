@@ -46,9 +46,9 @@ public class FunctionalMenuService {
     private JsonNode parse(String value){try{return mapper.readTree(value);}catch(Exception e){throw new IllegalStateException("MENU_STORAGE_INVALID");}}
     private ObjectNode snapshot(UUID id,long member,UUID crawl,String product){
         setups.get(id,member);String digest=digest(id);
-        var jobs=jdbc.query("SELECT document_digest,status,COALESCE(setup_snapshot->>'targetUrl','') FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND member_id=? AND purpose='CRAWL'",
+        var jobs=jdbc.query("SELECT document_digest,CASE WHEN "+com.autotest.test_management_service.application.crawler.CrawlUsage.usable("")+" THEN 'USABLE' ELSE status END,COALESCE(setup_snapshot->>'targetUrl','') FROM playwright_crawl_jobs WHERE job_id=? AND submission_id=? AND member_id=? AND purpose='CRAWL'",
                 (rs,n)->List.of(rs.getString(1).trim(),rs.getString(2),rs.getString(3)),crawl,id,member);
-        if(jobs.isEmpty() || !"COMPLETED".equals(jobs.getFirst().get(1)))throw error(HttpStatus.CONFLICT,"CRAWL_REQUIRED","완료된 화면 수집 실행을 선택하세요.");
+        if(jobs.isEmpty() || !"USABLE".equals(jobs.getFirst().get(1)))throw error(HttpStatus.CONFLICT,"CRAWL_REQUIRED","사용할 화면 수집을 선택하세요. 미완료 수집은 02 화면 수집에서 '이 수집 사용'을 먼저 누르세요.");
         if(!digest.equals(jobs.getFirst().get(0)))throw error(HttpStatus.CONFLICT,"CRAWL_STALE","문서 변경 후 다시 수집한 결과를 선택하세요.");
         ObjectNode input=mapper.createObjectNode().put("productName",product).put("documentDigest",digest).put("crawlJobId",crawl.toString()).put("rulesVersion",VERSION);
         input.put("targetUrl",jobs.getFirst().get(2));
@@ -178,11 +178,11 @@ public class FunctionalMenuService {
         if(rows.isEmpty())throw error(HttpStatus.NOT_FOUND,"MENU_JOB_NOT_FOUND","메뉴트리 작업을 찾을 수 없습니다.");return rows.getFirst();}
     public ObjectNode status(UUID id,long member,UUID selected){owner(id,member);ObjectNode response=mapper.createObjectNode();
         var history=jdbc.query("SELECT job_id,status,product_name FROM functional_menu_jobs WHERE submission_id=? ORDER BY created_at DESC LIMIT 20",(rs,n)->Map.of("jobId",rs.getString(1),"status",rs.getString(2),"productName",rs.getString(3)),id);
-        response.set("history",mapper.valueToTree(history));response.set("crawls",mapper.valueToTree(jdbc.query("SELECT job_id,page_count,created_at,COALESCE(setup_snapshot->>'targetUrl','') FROM playwright_crawl_jobs WHERE submission_id=? AND status='COMPLETED' AND purpose='CRAWL' ORDER BY created_at DESC LIMIT 20",(rs,n)->Map.of("jobId",rs.getString(1),"pageCount",rs.getInt(2),"createdAt",rs.getTimestamp(3).toInstant().toString(),"targetUrl",rs.getString(4)),id)));
+        response.set("history",mapper.valueToTree(history));response.set("crawls",mapper.valueToTree(jdbc.query("SELECT job_id,page_count,created_at,COALESCE(setup_snapshot->>'targetUrl',''),COALESCE(crawl_result->>'coverageStatus','')='COMPLETE' FROM playwright_crawl_jobs WHERE submission_id=? AND "+com.autotest.test_management_service.application.crawler.CrawlUsage.usable("")+" ORDER BY created_at DESC LIMIT 20",(rs,n)->Map.of("jobId",rs.getString(1),"pageCount",rs.getInt(2),"createdAt",rs.getTimestamp(3).toInstant().toString(),"targetUrl",rs.getString(4),"complete",rs.getBoolean(5)),id)));
         if(selected==null&&!history.isEmpty())selected=UUID.fromString(history.getFirst().get("jobId"));
         if(selected==null){response.putNull("job");return response;}
         ObjectNode job=stored(id,member,selected);job.put("stale",!job.path("documentDigest").asText().equals(digest(id)));
-        var newest=jdbc.query("SELECT job_id FROM playwright_crawl_jobs WHERE submission_id=? AND purpose='CRAWL' AND status='COMPLETED' ORDER BY created_at DESC LIMIT 1",(rs,n)->rs.getString(1),id);
+        var newest=jdbc.query("SELECT job_id FROM playwright_crawl_jobs WHERE submission_id=? AND "+com.autotest.test_management_service.application.crawler.CrawlUsage.usable("")+" ORDER BY created_at DESC LIMIT 1",(rs,n)->rs.getString(1),id);
         job.put("newerCrawlAvailable",!newest.isEmpty()&&!newest.getFirst().equals(job.path("crawlJobId").asText()));
         JsonNode input=job.path("snapshot");job.set("warnings",input.path("warnings"));job.put("targetUrl",input.path("targetUrl").asText());
         var sources=job.putArray("sources");for(JsonNode source:input.path("evidence")){ObjectNode metadata=source.deepCopy();metadata.remove("text");sources.add(metadata);}

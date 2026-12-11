@@ -13,7 +13,7 @@ export type BrowserCheck = { jobId: string; status: 'QUEUED' | 'RUNNING' | 'COMP
   result?: { httpStatus: number; elapsedMs: number; loginVerified: boolean; blockedHost?: string; sessionCaptured?: boolean; finalUrl?: string
     login?: { outcome: string; authStatus: number; elapsedMs: number; path?: string } } }
 type Review = { by: 'CLAUDE' | 'RECHECK'; verdict: string; kind: string; reason: string; retryResult?: string; path: string[] }
-type Job = BrowserCheck & { createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; reviews?: Review[]; reviewUsage?: {input:number;output:number;cacheRead:number;cacheWrite:number}; reviewError?: string; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
+type Job = BrowserCheck & { usageDecision?: 'USE' | 'SKIP' | null; usable?: boolean; inUse?: boolean; createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; reviews?: Review[]; reviewUsage?: {input:number;output:number;cacheRead:number;cacheWrite:number}; reviewError?: string; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
 type Page = { pageIndex: number; url: string; title: string; screenState?: { screenKey?: string; readiness?: string; frames?: unknown[] }; transition?: { menuKey?: string; menuPath?: string[]; outcome?: string; review?: { verdict: string; reason: string } } }
 type View = { job: Job | null; pages: Page[]; checks?: Partial<Record<CheckType, BrowserCheck>> }
 export type CheckType = 'CONNECTION' | 'LOGIN'
@@ -221,8 +221,18 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
     {view.job?.crawlResult?.collectionLanguage&&view.job.crawlResult.collectionLanguage.status!=='KOREAN_CONFIRMED'&&<p role="status">수집 언어: {view.job.crawlResult.collectionLanguage.detected==='ko'?'한국어':view.job.crawlResult.collectionLanguage.detected==='en'?'영어':'확인되지 않음'} · {view.job.crawlResult.collectionLanguage.status==='KOREAN_CONFIRMED'?'한국어 우선 설정 확인':view.job.crawlResult.collectionLanguage.status==='LEGACY_RESUME'?'기존 수집 설정 유지 · 한국어 우선 적용은 새 수집에서 시작하세요':view.job.crawlResult.collectionLanguage.status==='RESUME_PRESERVED'?'이전 수집 언어 유지':'한국어 전환을 확인하지 못해 현재 언어로 수집했습니다'}</p>}
     {!!view.job?.crawlResult?.skipped?.length && <SkippedMenuRetry key={`retry-${view.job.jobId}`} items={view.job.crawlResult.skipped} disabled={busy || active || !view.job.resumeAvailable || (mode === 'REMOTE' && !online.length)} onRetry={async (menuKeys,scope) => { await action(async () => {const clicked=Date.now();setStartingAt(clicked);try{const next=await request(`${base}/${view.job!.jobId}/retry`,{method:'POST',body:JSON.stringify({menuKeys,scope,executionMode:mode,agentId:mode==='REMOTE'?selected||null:null})});if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh()}) }} />}
     {!!(view.job?.crawlResult?.reviews?.length || view.job?.crawlResult?.reviewError) && <ReviewList reviews={view.job!.crawlResult!.reviews || []} error={view.job!.crawlResult!.reviewError} />}
-    {view.job?.status === 'COMPLETED' && view.job.crawlResult && (view.job.crawlResult.navigationFailureCount > 0 || view.job.crawlResult.incompleteCount > 0 || view.job.crawlResult.noChangeCount > 0 || view.job.stopReason !== 'DONE') &&
-      <p className="error-copy" role="status">수집이 종료됐지만 전체 메뉴 확인은 완료되지 않았습니다. 실패·미방문 항목을 검토한 후 메뉴트리를 작성하세요.</p>}
+    {view.job && !jobActive && startingAt === null && <div className={`crawl-usage${view.job.usable ? ' is-used' : ''}`} role="status">
+      <span>{view.job.status !== 'COMPLETED' ? '03·04·06에 쓰이지 않는 수집입니다.'
+        : view.job.usable ? normalEnd ? '03 메뉴트리·04 TC 생성·06 매뉴얼 검토에 사용합니다.' : '미완료 수집이지만 사용하기로 했습니다.'
+        : view.job.usageDecision === 'SKIP' ? '사용 안 함 · 03·04·06에 쓰지 않습니다.'
+        : '미완료 수집입니다. 빠진 화면을 확인하고 쓸지 고르세요. 고르기 전에는 03·04·06에 쓰이지 않습니다.'}</span>
+      {view.job.status === 'COMPLETED' && <button type="button" className={view.job.usable || view.job.usageDecision === 'SKIP' ? 'quiet-button' : 'primary-button'} disabled={busy}
+        onClick={() => void action(async () => { setView(await request(`${base}/${view.job!.jobId}/usage`, { method: 'PUT', body: JSON.stringify({ use: !view.job!.usable }) })) })}>
+        {view.job.usable ? '사용 안 함' : '이 수집 사용'}</button>}
+      <button type="button" className="quiet-button" disabled={busy || !!view.job.inUse}
+        onClick={() => { if (!window.confirm(`이 화면 수집(저장 화면 ${view.job!.pageCount}개)을 지웁니다. 되돌릴 수 없습니다.`)) return; void action(async () => { setView(await request(`${base}/${view.job!.jobId}`, { method: 'DELETE' })) }) }}>수집 삭제</button>
+      {view.job.inUse && <small>메뉴트리·TC 계획·매뉴얼 검토에 쓰인 수집이라 지울 수 없습니다.</small>}
+    </div>}
     {view.job && view.pages.length > 0 && <CapturedMenuTreePanel key={view.job.jobId} base={base} jobId={view.job.jobId}
       memberId={memberId} busy={busy} showPage={showPage} />}
     {view.pages.length > 0 && <details><summary>수집한 화면 · 근거 보기 ({view.pages.length}개)</summary><ul className="crawl-page-list">{view.pages.map(page => <li key={page.pageIndex}>

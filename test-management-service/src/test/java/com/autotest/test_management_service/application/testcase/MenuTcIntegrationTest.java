@@ -62,7 +62,7 @@ class MenuTcIntegrationTest {
             """,UUID.randomUUID(),submission,role,role+".pdf","검증용 제품 사용자 조회 기능 "+role);
         String digest=DocumentDigest.of(persistence.deliveryDocuments(persistence.findDocumentsBySubmissionId(SubmissionId.of(submission))));
         jdbc.update("INSERT INTO submission_ai_deliveries(submission_id,status,attempt_count,preflight_result,verified_document_digest,updated_at) VALUES(?,'DELIVERED',1,'{\"decision\":\"READY\",\"warnings\":[]}'::jsonb,?,now())",submission,digest);
-        jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,execution_mode,purpose) VALUES(?,?,?,'COMPLETED','{\"targetUrl\":\"https://example.com\"}'::jsonb,?,'LOCAL','CRAWL')",crawl,submission,member,digest);
+        jdbc.update("INSERT INTO playwright_crawl_jobs(crawl_result,job_id,submission_id,member_id,status,setup_snapshot,document_digest,execution_mode,purpose) VALUES('{\"coverageStatus\":\"COMPLETE\"}'::jsonb,?,?,?,'COMPLETED','{\"targetUrl\":\"https://example.com\"}'::jsonb,?,'LOCAL','CRAWL')",crawl,submission,member,digest);
         String rows="""
             {"rows":[{"rowId":"feature","included":true,"functionName":"사용자 조회","menuPath":["관리"],"menuDescription":"사용자를 조회하는 기능","evidence":[{"sourceId":"doc-1","quote":"사용자 조회"}],"matchedMenuKeys":[]}]}
             """;
