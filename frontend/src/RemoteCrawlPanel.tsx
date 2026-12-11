@@ -2,6 +2,7 @@ import { apiFetch as fetch } from './apiFetch'
 import { browserCheckMessage } from './browserCheckMessages'
 import { CapturedMenuTreePanel } from './CapturedMenuTreePanel'
 import { RunProgress } from './RunProgress'
+import { HelpTip } from './HelpTip'
 import { SkippedMenuRetry, reviewLabels, type SkippedMenu } from './SkippedMenuRetry'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 
@@ -17,7 +18,7 @@ type Page = { pageIndex: number; url: string; title: string; screenState?: { scr
 type View = { job: Job | null; pages: Page[]; checks?: Partial<Record<CheckType, BrowserCheck>> }
 export type CheckType = 'CONNECTION' | 'LOGIN'
 export type BrowserExecutionHandle = { runCheck: (type: CheckType, draft: unknown) => Promise<void>; invalidate: (type: 'ALL' | 'LOGIN') => void }
-type Props = { submissionId: string; memberId: string; canStart: boolean; mode: 'LOCAL' | 'REMOTE'
+type Props = { submissionId: string; memberId: string; blockReason: string; mode: 'LOCAL' | 'REMOTE'
   onChecks: (checks: Partial<Record<CheckType, BrowserCheck>>) => void; onBusyChange: (busy: boolean) => void }
 const stopMessages: Record<string, string> = { PAGE_LIMIT: '최대 화면 수 도달', DEPTH_LIMIT: '탐색 깊이 도달',
   TIME_LIMIT: '최대 시간 도달', STORAGE_LIMIT: '저장 한도 도달', DONE: '탐색 완료' }
@@ -47,7 +48,7 @@ function ReviewList({ reviews, error }: { reviews: Review[]; error?: string }) {
   </details>
 }
 
-export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(function RemoteCrawlPanel({ submissionId, memberId, canStart, mode, onChecks, onBusyChange }, ref) {
+export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(function RemoteCrawlPanel({ submissionId, memberId, blockReason, mode, onChecks, onBusyChange }, ref) {
   const [agents, setAgents] = useState<Agent[]>([])
   const [selected, setSelected] = useState('')
   const [name, setName] = useState('')
@@ -158,7 +159,7 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
   })
 
   return <section className="remote-crawl-panel" aria-label="원격 화면 수집">
-    <h3>{mode === 'REMOTE' ? '원격 실행 옵션 · 화면 수집' : '화면 수집 시작'}</h3>
+    <h3>{mode === 'REMOTE' ? '2. 화면 수집 · 원격 PC' : '2. 화면 수집'} <HelpTip>메뉴를 눌러 가며 화면을 조회·캡처합니다. 데이터 입력·삭제·결제는 하지 않습니다. 결과는 03 메뉴트리에서 기능리스트·매뉴얼과 함께 씁니다.</HelpTip></h3>
     
     {mode === 'REMOTE' && <>
     <details className="playwright-advanced"><summary>실행 PC 최초 등록 · 설치 방법</summary>
@@ -193,29 +194,31 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
         })}>연결 해제 · 실행 중인 수집 중단</button></p>)}</details>
     </>}
     </>}
-    {!canStart && <p>연결·로그인 테스트를 확인하고 설정을 저장한 뒤 수집을 시작해 주세요.</p>}
+    {blockReason && <p className="playwright-not-run" role="status">{blockReason}</p>}
     <div className="dialog-actions"><button type="button" className="primary-button"
-      disabled={busy || active || !canStart || (mode === 'REMOTE' && ((!selected && online.length !== 1) || Boolean(selected && !online.some(agent => agent.agentId === selected))))}
+      disabled={busy || active || !!blockReason || (mode === 'REMOTE' && ((!selected && online.length !== 1) || Boolean(selected && !online.some(agent => agent.agentId === selected))))}
       onClick={() => void action(async () => { const clicked=Date.now();setStartingAt(clicked);try{const next=await request(base, { method: 'POST', body: JSON.stringify({ agentId: mode === 'REMOTE' ? selected || null : null, executionMode: mode, purpose: 'CRAWL' }) });if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh() })}>
-      {busy ? '요청 중…' : '로그인하고 화면 수집 시작'}</button>
+      {busy ? '요청 중…' : '화면 수집 시작'}</button>
       {active && <button type="button" className="quiet-button" disabled={busy} onClick={() => void action(async () => {
         setView(await request(`${base}/${activeJob!.jobId}/cancel`, { method: 'POST' })); await refresh()
       })}>수집 중단</button>}
     </div>
-    <p className="playwright-description">수집은 메뉴와 화면 조회를 중심으로 진행합니다. 로그인 이후 데이터 입력·삭제·결제 폼을 제출하지 않습니다. 메뉴트리 화면에서 기능리스트·매뉴얼과 함께 분석할 수 있습니다.</p>
-    {view.job && <p role="status">{view.job.agentName} · {({ QUEUED: '실행기 작업 수신 대기', RUNNING: '화면 수집 중', COMPLETED: '수집 완료', FAILED: '수집 실패', CANCELED: '수집 중단' })[view.job.status]}
-      {' · '}{view.job.pageCount}개 화면{view.job.stopReason && ` · ${stopMessages[view.job.stopReason] || view.job.stopReason}`}</p>}
+    {view.job && mode === 'REMOTE' && <p role="status">실행 PC: {view.job.agentName}</p>}
     {startingAt !== null && <RunProgress taskKey={`request-${startingAt}`} startedAt={startingAt} receivedAt={startingAt} title="화면 수집 요청 중" active completed={0} current="실행기에 수집을 요청하고 있습니다." metrics={[]} />}
     {view.job && startingAt === null && <RunProgress taskKey={view.job.jobId} startedAt={clock?.start ?? view.job.createdAt} endedAt={clock?.end ?? view.job.updatedAt}
       tone={jobActive ? 'active' : normalEnd ? 'success' : 'danger'}
       title={jobActive ? view.job.status === 'QUEUED' ? '수집 실행기 대기' : '화면 수집 진행 중' : normalEnd ? '탐색 정상 종료' : incompleteEnd ? '수집 종료 · 미완료 항목 있음' : view.job.status === 'CANCELED' ? '수집 중단 · 결과 보존됨' : view.job.status === 'FAILED' ? '수집 오류 · 결과 보존됨' : '수집 중지 · 한도 도달'}
       active={jobActive} elapsedMs={view.job.elapsedMs} receivedAt={receivedAt} completed={savedCount}
-      current={jobActive ? `${({CONNECTING:'브라우저 접속',LOGIN:'로그인 확인',LANGUAGE:'한국어 설정 확인',DISCOVERING:'메뉴 탐색',NAVIGATING:'메뉴 이동',LOADING:'화면 로딩 대기',CAPTURING:'화면·근거 저장'} as Record<string,string>)[view.job.crawlResult?.progress?.stage || 'CONNECTING']} · ${view.job.crawlResult?.progress?.current || '실행기 연결 확인 중'}` : view.job.status==='FAILED' ? `중단 사유: ${view.job.errorCode==='CRAWL_FAILED'?'수집 중 예외가 발생했습니다. 현재 기록에는 구체적인 원인이 없습니다.':browserCheckMessage(view.job.errorCode,view.job.result?.blockedHost)} (${view.job.errorCode || '원인 코드 없음'})${loginDetail(view.job.result?.login)}${view.job.crawlResult?.progress?.current?` · 마지막 진행 위치: ${view.job.crawlResult.progress.current}`:''}` : view.job.status==='CANCELED' ? '수집 중단 요청으로 종료했습니다. 저장된 화면은 보존됩니다.' : stopMessages[view.job.stopReason || ''] || '종료 사유가 기록되지 않았습니다.'}
-      metrics={[{label:'저장 캡처',value:savedCount},{label:'정상 확인 캡처',value:confirmedPages.length,tone:'success'},{label:'진단 캡처',value:diagnosticPages.length,tone:'warning'},...(reviewedPages.length?[{label:'Claude 검토로 정리',value:reviewedPages.length}]:[]),{label:'상태 정보 없는 캡처',value:unknownCount}]}
-      note={`저장 ${savedCount} = 정상 확인 ${confirmedPages.length} + 진단 ${diagnosticPages.length} + 상태 정보 없음 ${unknownCount}. 정상 확인 중 고유 화면 ${uniqueCount}개 · 동일 상태 재캡처 ${duplicateCount}개. 캡처 전 이동 실패 ${view.job.crawlResult?.navigationFailureCount || 0}건은 저장 수와 별도입니다.${jobActive ? ` 탐색 대기 ${view.job.crawlResult?.progress?.remaining || 0}건.` : ''}${view.job.crawlResult?.resumedFrom ? ` 이전 화면 ${view.job.crawlResult.preservedCount || 0}개 보존 · 중단 대기 시간을 제외한 누적 시간입니다.` : ''}`} />}
+      current={jobActive ? `${({CONNECTING:'브라우저 접속',LOGIN:'로그인 확인',LANGUAGE:'한국어 설정 확인',DISCOVERING:'메뉴 탐색',NAVIGATING:'메뉴 이동',LOADING:'화면 로딩 대기',CAPTURING:'화면·근거 저장'} as Record<string,string>)[view.job.crawlResult?.progress?.stage || 'CONNECTING']} · ${view.job.crawlResult?.progress?.current || '실행기 연결 확인 중'}` : view.job.status==='FAILED' ? `중단 사유: ${view.job.errorCode==='CRAWL_FAILED'?'수집 중 예외가 발생했습니다. 현재 기록에는 구체적인 원인이 없습니다.':browserCheckMessage(view.job.errorCode,view.job.result?.blockedHost)} (${view.job.errorCode || '원인 코드 없음'})${loginDetail(view.job.result?.login)}${view.job.crawlResult?.progress?.current?` · 마지막 진행 위치: ${view.job.crawlResult.progress.current}`:''}` : view.job.status==='CANCELED' ? '수집 중단 요청으로 종료했습니다. 저장된 화면은 보존됩니다.' : normalEnd ? '' : stopMessages[view.job.stopReason || ''] || '종료 사유가 기록되지 않았습니다.'}
+      metrics={[{label:'저장 캡처',value:savedCount},{label:'정상 확인 캡처',value:confirmedPages.length,tone:'success'},...(diagnosticPages.length?[{label:'진단 캡처',value:diagnosticPages.length,tone:'warning'}]:[]),...(reviewedPages.length?[{label:'Claude 검토로 정리',value:reviewedPages.length}]:[]),...(unknownCount?[{label:'상태 정보 없는 캡처',value:unknownCount}]:[])]}
+      note={[diagnosticPages.length || unknownCount ? `저장 ${savedCount} = 정상 ${confirmedPages.length} + 진단 ${diagnosticPages.length} + 상태 없음 ${unknownCount}` : '',
+        duplicateCount ? `같은 화면 다시 캡처 ${duplicateCount}개` : '',
+        view.job.crawlResult?.navigationFailureCount ? `이동 실패 ${view.job.crawlResult.navigationFailureCount}건(저장 수와 별도)` : '',
+        jobActive ? `탐색 대기 ${view.job.crawlResult?.progress?.remaining || 0}건` : '',
+        view.job.crawlResult?.resumedFrom ? `이전 화면 ${view.job.crawlResult.preservedCount || 0}개 보존 · 대기 시간을 뺀 누적 시간` : ''].filter(Boolean).join(' · ')} />}
     {view.job?.resumeAvailable && <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy || active || (mode === 'REMOTE' && !online.length)} onClick={() => void action(async () => {const clicked=Date.now();setStartingAt(clicked);try{const next=await request(`${base}/${view.job!.jobId}/resume`, {method:'POST',body:JSON.stringify({agentId:mode==='REMOTE'?selected || null:null,executionMode:mode})});if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh()})}>미완료 화면 이어서 수집</button><span>저장한 화면을 보존하고 새 작업으로 이어갑니다.</span></div>}
     {view.job?.errorCode && <p className="error-copy" role="alert">{browserCheckMessage(view.job.errorCode,view.job.result?.blockedHost)}</p>}
-    {view.job?.crawlResult?.collectionLanguage&&<p role="status">수집 언어: {view.job.crawlResult.collectionLanguage.detected==='ko'?'한국어':view.job.crawlResult.collectionLanguage.detected==='en'?'영어':'확인되지 않음'} · {view.job.crawlResult.collectionLanguage.status==='KOREAN_CONFIRMED'?'한국어 우선 설정 확인':view.job.crawlResult.collectionLanguage.status==='LEGACY_RESUME'?'기존 수집 설정 유지 · 한국어 우선 적용은 새 수집에서 시작하세요':view.job.crawlResult.collectionLanguage.status==='RESUME_PRESERVED'?'이전 수집 언어 유지':'한국어 전환을 확인하지 못해 현재 언어로 수집했습니다'}</p>}
+    {view.job?.crawlResult?.collectionLanguage&&view.job.crawlResult.collectionLanguage.status!=='KOREAN_CONFIRMED'&&<p role="status">수집 언어: {view.job.crawlResult.collectionLanguage.detected==='ko'?'한국어':view.job.crawlResult.collectionLanguage.detected==='en'?'영어':'확인되지 않음'} · {view.job.crawlResult.collectionLanguage.status==='KOREAN_CONFIRMED'?'한국어 우선 설정 확인':view.job.crawlResult.collectionLanguage.status==='LEGACY_RESUME'?'기존 수집 설정 유지 · 한국어 우선 적용은 새 수집에서 시작하세요':view.job.crawlResult.collectionLanguage.status==='RESUME_PRESERVED'?'이전 수집 언어 유지':'한국어 전환을 확인하지 못해 현재 언어로 수집했습니다'}</p>}
     {!!view.job?.crawlResult?.skipped?.length && <SkippedMenuRetry key={`retry-${view.job.jobId}`} items={view.job.crawlResult.skipped} disabled={busy || active || !view.job.resumeAvailable || (mode === 'REMOTE' && !online.length)} onRetry={async (menuKeys,scope) => { await action(async () => {const clicked=Date.now();setStartingAt(clicked);try{const next=await request(`${base}/${view.job!.jobId}/retry`,{method:'POST',body:JSON.stringify({menuKeys,scope,executionMode:mode,agentId:mode==='REMOTE'?selected||null:null})});if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh()}) }} />}
     {!!(view.job?.crawlResult?.reviews?.length || view.job?.crawlResult?.reviewError) && <ReviewList reviews={view.job!.crawlResult!.reviews || []} error={view.job!.crawlResult!.reviewError} />}
     {view.job?.status === 'COMPLETED' && view.job.crawlResult && (view.job.crawlResult.navigationFailureCount > 0 || view.job.crawlResult.incompleteCount > 0 || view.job.crawlResult.noChangeCount > 0 || view.job.stopReason !== 'DONE') &&

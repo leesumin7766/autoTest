@@ -1,6 +1,6 @@
 import { apiFetch as fetch } from './apiFetch'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { PreflightWarningDetails, type PreflightDiagnostics, type PreflightWarning } from './PreflightWarningDetails'
+import type { PreflightDiagnostics, PreflightWarning } from './PreflightWarningDetails'
 import { RemoteCrawlPanel, type BrowserCheck, type BrowserExecutionHandle, type CheckType } from './RemoteCrawlPanel'
 import { sessionSecret, withoutQuery } from './playwrightSession'
 import { BrowserCheckDialog } from './BrowserCheckDialog'
@@ -119,6 +119,11 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
     testDataNotes: setup.testDataNotes, testEnvironmentConfirmed: setup.testEnvironmentConfirmed,
     automation: setup.automation, password: sessionLogin ? sessionSecret(sessionHeaders, sessionState) : automatic ? password : undefined })
   const needLogin = setup.loginMethod !== 'NONE'
+  // 수집 시작을 막는 첫 번째 이유. 비어 있으면 시작할 수 있다
+  const startBlock = !saved || setup.stale ? '설정을 저장하면 시작할 수 있습니다.' : dirty ? '바뀐 설정을 저장하세요.'
+    : tlsPolicyLoading ? '인증서 정책을 확인하고 있습니다.' : tlsPolicyError ? '인증서 정책 오류를 먼저 해결하세요.'
+    : !connectionReady ? '접속 테스트를 통과하면 시작할 수 있습니다.'
+    : setup.loginMethod !== 'NONE' && checks.LOGIN?.status !== 'COMPLETED' ? '로그인까지 접속 테스트를 통과하면 시작할 수 있습니다.' : ''
   const hasSession = Boolean(sessionHeaders.trim() || sessionState.trim() || setup.passwordConfigured)
   const loginInputsReady = !needLogin || (automatic ? Boolean(setup.automation.username.trim() && (password || setup.passwordConfigured)) : sessionLogin ? hasSession || mode === 'REMOTE' : false)
   const runCheck = async (type: CheckType, capture = false) => {
@@ -184,18 +189,16 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
   const testBlocked = tlsPolicyLoading || !!tlsPolicyError || !setup.targetUrl.trim() || !setup.testEnvironmentConfirmed || !loginInputsReady
 
   return <section className="playwright-setup" aria-label="Playwright 실행 준비">
-    <h2>제품 접속 설정</h2>
+    <h2>1. 접속 설정</h2>
     {!ready && <div className="playwright-gate" role="status"><strong>{preflight?.decision === 'BLOCKED'
       ? '문서 검증이 차단되었습니다. 01 자료 등록에서 문서를 확인하고 다시 검증해 주세요.' : '01 자료 등록의 문서 검증이 끝나면 접속 설정을 입력할 수 있습니다.'}</strong></div>}
     {ready && <>
-      {preflight && <PreflightWarningDetails warnings={preflight.warnings} diagnostics={preflight.diagnostics} />}
       {!loaded && !error && <p role="status">저장된 설정을 확인하고 있습니다…</p>}
       {loaded && <form className="playwright-setup-form" onSubmit={save} onInvalidCapture={event => {
         let parent = event.target as HTMLElement | null
         while (parent) { if (parent instanceof HTMLDetailsElement) parent.open = true; parent = parent.parentElement }
       }}>
         <fieldset disabled={saving || checking}>
-          <legend>접속 정보</legend>
           <label><span className="label-row">접속 주소 <HelpTip>제품을 처음 여는 주소입니다. Vercel 공유 링크처럼 <code>?…</code>가 붙은 주소도 그대로 넣으세요. 이 주소를 먼저 열어 접근 권한을 받은 뒤 로그인합니다.</HelpTip></span>
             <input type="url" required maxLength={2048} value={setup.targetUrl}
             placeholder="https://test.example.com/" onChange={event => update('targetUrl', event.target.value)} /></label>
@@ -312,13 +315,13 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
         {error && <p className="error-copy" role="alert">{error}</p>}
         <div className="dialog-actions"><button className="primary-button" type="submit" disabled={saving || checking || tlsPolicyLoading || !!tlsPolicyError || !setup.testEnvironmentConfirmed}>
           {saving ? '저장 중…' : '설정 저장'}</button>
-          <span className="playwright-not-run" role="status">{dirty ? '저장하지 않은 변경이 있습니다.' : saved && !setup.stale ? '저장됨 · 아래에서 화면 수집을 시작하세요.' : ''}</span></div>
+          <span className="playwright-not-run" role="status">{dirty ? '저장하지 않은 변경이 있습니다.' : saved && !setup.stale ? '저장됨' : ''}</span></div>
       </form>}
       <BrowserCheckDialog open={dialogOpen} onClose={() => setDialogOpen(false)} submissionId={submissionId} memberId={memberId}
         needLogin={needLogin} capturing={capturing} checks={checks} errors={checkErrors} onAllowHost={allowHost} />
       {loaded && <RemoteCrawlPanel ref={execution} submissionId={submissionId} memberId={memberId} mode={mode}
         onChecks={setChecks} onBusyChange={setChecking}
-        canStart={saved && !dirty && !setup.stale && !tlsPolicyLoading && !tlsPolicyError && connectionReady && (setup.loginMethod === 'NONE' || checks.LOGIN?.status === 'COMPLETED')} />}
+        blockReason={startBlock} />}
     </>}
     {error && !loaded && <p className="error-copy" role="alert">{error} <button className="quiet-button"
       onClick={() => void load().catch((failure: Error) => setError(failure.message))}>다시 조회</button></p>}

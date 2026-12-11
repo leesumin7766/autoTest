@@ -613,7 +613,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
           <p>메뉴 구성 확인용 화면입니다. 기능 연결은 다음 작업에서 진행합니다.</p>
         </section>)}
       </section>
-      <section className="workspace-response" aria-label="처리 결과">
+      {page === 'documents' && <section className="workspace-response" aria-label="처리 결과">
         <div className="response-heading"><h2>처리 결과</h2><div className="response-metrics"><span className={`workspace-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`}>{validationLabel}</span><span>등록 문서 <strong>{registeredCount} / 6</strong></span><span>선택 파일 <strong>{selectedCount}</strong></span></div></div>
         <Tabs defaultValue="status">
           <TabsList aria-label="처리 결과 보기"><TabsTrigger value="status">진행 상태</TabsTrigger><TabsTrigger value="diagnostics">문서 검증 결과</TabsTrigger></TabsList>
@@ -640,7 +640,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
             ) : <p className="response-empty">{validating ? '문서 검증 중입니다. 완료되면 결과를 표시합니다.' : '아직 검증 결과가 없습니다.'}</p>}
           </TabsContent>
         </Tabs>
-      </section>
+      </section>}
       </main>
       </div>
     </div>
