@@ -25,7 +25,7 @@ export function SavedWorkspaces({section,memberId,workspace,name,onNameChange,on
   </section>
   return <section className="saved-workspace saved-workspace-actions" aria-label="시험 작업 불러오기">
       <button type="button" className="quiet-button" disabled={busy} onClick={()=>{setItems([]);setError('');dialog.current?.showModal();void load(0)}}>시험 작업 불러오기</button>
-      <button type="button" className="quiet-button" disabled={busy||!workspace} onClick={onNew}>＋ 새 시험 작업</button>
+      <button type="button" className="quiet-button" disabled={busy} onClick={onNew}>＋ 새 시험 작업</button>
     <dialog ref={dialog} className="saved-workspace-dialog" aria-labelledby="saved-workspace-title">
       <div className="section-heading"><h2 id="saved-workspace-title">시험 작업 불러오기</h2><button type="button" className="quiet-button" onClick={()=>dialog.current?.close()}>닫기</button></div>
       <form className="saved-workspace-search" role="search" onSubmit={e=>{e.preventDefault();void load(0)}}>

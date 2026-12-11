@@ -358,6 +358,13 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
     }
   }
 
+  // 고르기만 하고 등록하지 않은 파일은 서버에 없으므로, 비우기 전에 한 번 묻는다
+  const confirmNewSet = () => {
+    const pending = roles.filter(({ id }) => files[id]).length + unresolvedFiles.length
+    if (pending && !window.confirm(`등록하지 않은 파일 ${pending}개가 있습니다. 선택을 비우고 새 시험 작업을 시작할까요?`)) return
+    startNewSet()
+  }
+
   const startNewSet = () => {
     restoreRequest.current?.abort()
     try{localStorage.removeItem(`autotest:active-workspace:v1:${memberId}`)}catch{ /* Optional convenience. */ }
@@ -451,8 +458,8 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
               {value === 'documents' && <span className="nav-count">{registeredCount}/6 · 필수 {requiredReadyCount}/2</span>}
             </button>)}
         </nav>
-        <SavedWorkspaces section="name" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
-        <SavedWorkspaces section="actions" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
+        <SavedWorkspaces section="name" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={confirmNewSet} busy={busy} />
+        <SavedWorkspaces section="actions" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={confirmNewSet} busy={busy} />
       </aside>
       <main className="workspace-main">
         {/* 단계 이름은 왼쪽 메뉴와 이 탭에만 둔다. 문서 검증 상태는 작업에 딸린 정보라 작업 이름 옆에 둔다 */}
