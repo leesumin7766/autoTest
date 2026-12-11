@@ -274,7 +274,7 @@ export function ManualReviewPanel({ targets, references, onDocuments, onCrawl, s
     </fieldset>
     <div className="manual-review-pending">
       <h3>자동 검토</h3>
-      <p>원문은 수정하지 않습니다. 검토 대상 문서는 등록할 때 추출한 글자로 검토하며, 파일 형식(PDF·Word·Excel·HWP 등)은 가리지 않습니다. 참고 자료는 시험 세트를 이해하는 데만 쓰며, 결함 후보는 사용자 매뉴얼·제품설명서 쪽에만 냅니다.</p>
+      <p>원문은 수정하지 않습니다. 검토 대상 문서는 등록할 때 추출한 글자로 검토하며, 파일 형식(PDF·Word·Excel·HWP 등)은 가리지 않습니다. 참고 자료는 시험 작업을 이해하는 데만 쓰며, 결함 후보는 사용자 매뉴얼·제품설명서 쪽에만 냅니다.</p>
       <p>Claude 검사는 배치로 처리해 비용을 줄입니다. 결과까지 수 분~수 시간 걸릴 수 있으며, 화면을 닫아도 서버에서 계속 진행됩니다. 문서가 길면 처리에 시간이 걸립니다.</p>
       <div className="manual-review-toolbar">
         <button type="button" className="primary-button" disabled={loading || starting || !!view.activeElsewhere || busy || effectiveChecks.length === 0} onClick={() => void start()}>{pendingAction === 'start' ? '검토 요청 중…' : '검토 시작'}</button>

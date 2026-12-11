@@ -38,7 +38,7 @@ public class SubmissionController {
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<SubmissionResponse> submit(
             @RequestPart("file") MultipartFile file,
-            @RequestParam("productId") Long productId,
+            @RequestParam(value = "productId", defaultValue = "1") Long productId,
             @RequestParam(value = "workspaceName", required = false) String workspaceName,
                 @RequestParam(value = "role", required = false) com.autotest.test_management_service.domain.submission.SubmissionType role,
             @RequestHeader("X-Member-Id") Long memberId

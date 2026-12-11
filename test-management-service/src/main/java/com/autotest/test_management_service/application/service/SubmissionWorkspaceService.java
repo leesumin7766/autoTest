@@ -34,9 +34,17 @@ public class SubmissionWorkspaceService {
             rs.getString("name"),rs.getString("last_page"),rs.getTimestamp("uploaded_at").toInstant(),rs.getTimestamp("updated_at").toInstant(),
             rs.getInt("documents"),rs.getInt("parsed"),rs.getString("delivery"),rs.getInt("crawls"),rs.getInt("menus"),rs.getInt("tc_sets"),rs.getInt("runs")),args);
     }
-    public List<Workspace> list(long member,int offset,int limit){
+    public List<Workspace> list(long member,int offset,int limit){return list(member,offset,limit,"");}
+    /** search: 작업 이름 일부 또는 작업 ID 앞부분(대소문자 무시). 비우면 전체. */
+    public List<Workspace> list(long member,int offset,int limit,String search){
         if(member<1||offset<0||limit<1||limit>51)throw new CommonException(INVALID_INPUT_VALUE);
-        return query(" ORDER BY s.uploaded_at DESC,s.submission_id LIMIT ? OFFSET ?",member,limit,offset);
+        String text=search==null?"":search.strip();
+        if(text.length()>120||text.codePoints().anyMatch(Character::isISOControl))throw new CommonException(INVALID_INPUT_VALUE);
+        if(text.isEmpty())return query(" ORDER BY s.uploaded_at DESC,s.submission_id LIMIT ? OFFSET ?",member,limit,offset);
+        String like="%"+text.toLowerCase().replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";
+        String prefix=text.toLowerCase().replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";
+        return query(" AND (lower(COALESCE(w.name,'시험 작업 ' || left(s.submission_id::text,8))) LIKE ? OR s.submission_id::text LIKE ?)"
+            +" ORDER BY s.uploaded_at DESC,s.submission_id LIMIT ? OFFSET ?",member,like,prefix,limit,offset);
     }
     public Workspace get(UUID id,long member){
         return query(" AND s.submission_id=?",member,id).stream().findFirst().orElseThrow(()->new CommonException(RESOURCE_NOT_FOUND));

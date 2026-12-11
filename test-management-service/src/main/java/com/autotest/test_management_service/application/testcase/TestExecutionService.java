@@ -40,8 +40,8 @@ public class TestExecutionService {
     }
     private void owner(UUID submission,long member,boolean lock) {
         var id=SubmissionId.of(submission);
-        var value=(lock?submissions.findByIdForUpdate(id):submissions.findById(id)).orElseThrow(()->error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","문서 세트를 찾을 수 없습니다."));
-        if(value.memberId().value()!=member)throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 문서 세트에 접근할 수 없습니다.");
+        var value=(lock?submissions.findByIdForUpdate(id):submissions.findById(id)).orElseThrow(()->error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","시험 작업을 찾을 수 없습니다."));
+        if(value.memberId().value()!=member)throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 시험 작업에 접근할 수 없습니다.");
     }
     private void current(UUID submission,long member,UUID set) {
         if(cases.status(submission,member,set).path("set").path("stale").asBoolean())throw error(HttpStatus.CONFLICT,"EXECUTION_SOURCE_CHANGED","메뉴트리·문서가 변경되었습니다. TC를 다시 생성하세요.");

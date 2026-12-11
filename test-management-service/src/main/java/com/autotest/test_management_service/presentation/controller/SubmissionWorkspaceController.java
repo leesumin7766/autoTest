@@ -13,9 +13,9 @@ public class SubmissionWorkspaceController {
     public record Update(String name,String lastPage){}
     private ResponseEntity<?> ok(Object body){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);}
     @GetMapping("/workspaces") public ResponseEntity<?> list(@RequestHeader("X-Member-Id")long member,
-        @RequestParam(defaultValue="0")int offset,@RequestParam(defaultValue="20")int limit){
+        @RequestParam(defaultValue="0")int offset,@RequestParam(defaultValue="20")int limit,@RequestParam(defaultValue="")String search){
         if(limit<1||limit>50)throw new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.INVALID_INPUT_VALUE);
-        var items=service.list(member,offset,limit+1);
+        var items=service.list(member,offset,limit+1,search);
         // A fixed UI page of 20 uses the extra item to detect further results.
         return ok(Map.of("workspaces",items.stream().limit(limit).toList(),"hasMore",items.size()>limit));
     }

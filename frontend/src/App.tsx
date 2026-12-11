@@ -125,11 +125,9 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
   const [page, setPage] = useState('documents')
   const [visited, setVisited] = useState<Set<string>>(() => new Set(['documents']))
   const navigate = (next: string) => { setPage(next); setVisited(current => new Set([...current, next])) }
-  const [productId, setProductId] = useState('1')
   const [submissionId, setSubmissionId] = useState('')
-  const [lookupId,setLookupId]=useState('')
   const [workspace,setWorkspace]=useState<SavedWorkspace|null>(null)
-  const [workspaceName,setWorkspaceName]=useState('새 시험 작업')
+  const [workspaceName,setWorkspaceName]=useState('')
   const [restoring,setRestoring]=useState(false)
   const restoreRequest=useRef<AbortController|null>(null)
   const pendingHubLink=useRef<HubLink|null>(hubLink)
@@ -197,8 +195,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
         body: form,
       })
     } else {
-      form.append('productId', productId)
-      form.append('workspaceName',workspaceName.trim())
+      if (workspaceName.trim()) form.append('workspaceName',workspaceName.trim())
       response = await fetch('/api/submissions', {
         method: 'POST',
         headers: { 'X-Member-Id': memberId },
@@ -207,21 +204,20 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
     }
 
     const responseBody = await response.text()
-    if (!response.ok) throw new Error(responseBody || '문서 업로드에 실패했습니다.')
+    if (!response.ok) throw new Error(responseBody || '자료 등록에 실패했습니다.')
 
     const payload = JSON.parse(responseBody) as SubmissionResponse | DocumentResult
     if ('submissionId' in payload) {
       const createdSubmissionId = payload.submissionId
       setSubmissionId(createdSubmissionId)
-      setLookupId(createdSubmissionId)
       updateAiDelivery(payload.aiDelivery)
       const result = payload.documents.find((document) => document.role === role)
       if (result) updateDocument(result)
       try { localStorage.setItem(`autotest:active-workspace:v1:${memberId}`,createdSubmissionId) } catch { /* Server data remains available from the list. */ }
       try {
         const metadata=await fetch(`/api/submissions/${createdSubmissionId}/workspace`,{headers:{'X-Member-Id':memberId}})
-        setWorkspace(await metadata.json())
-      } catch { setNotice('자료는 저장됐습니다. 저장 작업 목록을 새로 불러와 작업 정보를 확인하세요.') }
+        const saved=await metadata.json() as SavedWorkspace;setWorkspace(saved);setWorkspaceName(saved.name)
+      } catch { setNotice('자료는 등록됐습니다. 시험 작업 불러오기에서 작업 정보를 확인하세요.') }
       return createdSubmissionId
     }
 
@@ -231,10 +227,6 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
   }
 
   const uploadRoles = async (selectedRoles: Role[]) => {
-    if (!productId.trim() || !memberId.trim() || !workspaceName.trim()) {
-      setNotice('시험 작업 이름과 제품 ID를 입력해 주세요.')
-      return
-    }
     setBusy(true)
     setNotice('')
     let activeSubmissionId = submissionId
@@ -246,10 +238,10 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
         setSubmissionId(activeSubmissionId)
         setFiles((current) => ({ ...current, [role]: undefined }))
       } catch (error) {
-        const message = error instanceof Error ? error.message : '문서 업로드에 실패했습니다.'
+        const message = error instanceof Error ? error.message : '자료 등록에 실패했습니다.'
         setStates((current) => ({ ...current, [role]: 'error' }))
         setErrors((current) => ({ ...current, [role]: message }))
-        setNotice('일부 문서를 업로드하지 못했습니다. 오류가 있는 역할을 확인해 주세요.')
+        setNotice('일부 문서를 등록하지 못했습니다. 오류가 있는 문서를 확인해 주세요.')
       }
     }
     setBusy(false)
@@ -279,7 +271,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
   }
 
   const restoreWorkspace = useCallback(async (id: string) => {
-    if(!/^[a-z0-9-]{1,80}$/i.test(id))throw new Error('올바른 작업 ID를 입력해 주세요.')
+    if(!/^[a-z0-9-]{1,80}$/i.test(id))throw new Error('시험 작업을 찾을 수 없습니다.')
     restoreRequest.current?.abort()
     const controller=new AbortController();restoreRequest.current=controller
     setBusy(true);setRestoring(true);setNotice('')
@@ -302,9 +294,8 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
       setErrors(nextErrors)
       setFiles({});setUnresolvedFiles([]);setFileSelectionGeneration(generation=>generation+1);setGeneratedTc(null)
       setSubmissionId(result.submissionId)
-      setLookupId(result.submissionId)
       updateAiDelivery(result.aiDelivery)
-      setWorkspace(saved);setWorkspaceName(saved.name);setProductId(String(saved.productId))
+      setWorkspace(saved);setWorkspaceName(saved.name)
       const linkPage=pendingHubLink.current?.workspace===id?pendingHubLink.current.page:''
       const wanted=workflowPages.some(item=>item.id===linkPage)?linkPage:saved.lastPage
       const nextPage=workflowPages.some(item=>item.id===wanted)?wanted:'documents'
@@ -323,7 +314,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
 
   // Remember only the ID locally; documents, artifacts and names remain server-side.
   useEffect(()=>{
-    restoreRequest.current?.abort();setSubmissionId('');setLookupId('');setWorkspace(null);setWorkspaceName('새 시험 작업')
+    restoreRequest.current?.abort();setSubmissionId('');setWorkspace(null);setWorkspaceName('')
     setDocuments({});setStates({});setErrors({});setFiles({});setUnresolvedFiles([]);setGeneratedTc(null);setNotice('')
     setAiDelivery({status:'NOT_READY',attempts:0,lastError:null,deliveredAt:null,updatedAt:null,retryable:false,preflight:null})
     setPage('documents');setVisited(new Set(['documents']));setBusy(false);setRestoring(false)
@@ -345,7 +336,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
     if(!workspace)return
     setBusy(true)
     try{const response=await fetch(`/api/submissions/${workspace.id}/workspace`,{method:'PATCH',headers:{'X-Member-Id':memberId,'Content-Type':'application/json'},body:JSON.stringify({name:workspaceName.trim()})});const saved=await response.json() as SavedWorkspace;setWorkspace(saved);setWorkspaceName(saved.name);setNotice('시험 작업 이름을 저장했습니다.')}
-    catch(error){setNotice(error instanceof Error?error.message:'작업 이름 저장 실패')}
+    catch(error){setNotice(error instanceof Error?error.message:'시험 작업 이름을 저장하지 못했습니다.')}
     finally{setBusy(false)}
   }
 
@@ -357,10 +348,10 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
         method: 'POST',
         headers: { 'X-Member-Id': memberId },
       })
-      if (!response.ok) throw new Error('AI 전달 재시도에 실패했습니다.')
+      if (!response.ok) throw new Error('문서 검증을 다시 요청하지 못했습니다.')
       updateAiDelivery(await response.json() as AiDeliveryResult)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'AI 전달 재시도에 실패했습니다.')
+      setNotice(error instanceof Error ? error.message : '문서 검증을 다시 요청하지 못했습니다.')
     } finally {
       setBusy(false)
     }
@@ -369,10 +360,9 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
   const startNewSet = () => {
     restoreRequest.current?.abort()
     try{localStorage.removeItem(`autotest:active-workspace:v1:${memberId}`)}catch{ /* Optional convenience. */ }
-    setWorkspace(null);setWorkspaceName('새 시험 작업');setGeneratedTc(null)
+    setWorkspace(null);setWorkspaceName('');setGeneratedTc(null)
     setPage('documents');setVisited(new Set(['documents']))
     setSubmissionId('')
-    setLookupId('')
     setFileSelectionGeneration((generation) => generation + 1)
     setFiles({})
     setUnresolvedFiles([])
@@ -396,7 +386,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
   })
   const validationReady = aiDelivery.status === 'DELIVERED' && ['READY', 'READY_WITH_WARNINGS'].includes(aiDelivery.preflight?.decision || '')
   const pageTitle = workflowPages.find(item => item.id === page)?.title || '자료 등록'
-  const validationLabel = validating ? 'Jev 문서 검증 중' : aiDelivery.status === 'BLOCKED' ? '검증 차단' : aiDelivery.status === 'FAILED' ? '전달 실패' : validationReady ? aiDelivery.preflight?.decision === 'READY_WITH_WARNINGS' ? '검증 완료 · 경고 있음' : '검증 완료' : '문서 준비 대기'
+  const validationLabel = validating ? '문서 검증 중' : aiDelivery.status === 'BLOCKED' ? '문서 검증 차단' : aiDelivery.status === 'FAILED' ? '문서 검증 요청 실패' : validationReady ? aiDelivery.preflight?.decision === 'READY_WITH_WARNINGS' ? '문서 검증 완료 · 경고 있음' : '문서 검증 완료' : '필수 자료 대기'
   const isReplaceable = (document?: DocumentResult) =>
     Boolean(document && (document.status === 'FAILED' || aiDelivery.status === 'BLOCKED'))
 
@@ -454,7 +444,9 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
 
       <div className="app-shell">
       <aside className="workspace-sidebar" aria-label="작업 탐색">
-        <div className="sidebar-title">시험 문서 작업</div>
+        <div className="sidebar-title">시험 작업</div>
+        <SavedWorkspaces memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
+        <div className="sidebar-title">진행 단계</div>
         <nav className="workspace-nav" aria-label="작업 단계">
           {workflowPages.map(({ id: value, title: label, step }) =>
             <button key={value} type="button" aria-current={page === value ? 'page' : undefined} onClick={() => navigate(value)}>
@@ -462,22 +454,10 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
               {value === 'documents' && <span className="nav-count">{registeredCount}/6 · 필수 {requiredReadyCount}/2</span>}
             </button>)}
         </nav>
-        <SavedWorkspaces memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} busy={busy} />
-        <details className="workspace-connection" open>
-        <summary>문서 세트 · 연결 정보</summary>
-      <section className="submission-meta" aria-label="제출 정보">
-        <label>
-          <span>제품 ID</span>
-          <input value={productId} onChange={(event) => setProductId(event.target.value)} inputMode="numeric" />
-        </label>
-        <div className="set-lookup"><label><span>문서 세트 ID</span><input value={lookupId} onChange={event=>setLookupId(event.target.value)} placeholder="작업 ID로 직접 불러오기" /></label><button className="quiet-button" type="button" disabled={busy||!lookupId.trim()} onClick={()=>void restoreWorkspace(lookupId.trim()).catch(()=>{})}>세트 조회</button></div>
-      </section>
-        </details>
-        <button className="quiet-button new-set-button" type="button" onClick={startNewSet} disabled={busy}>＋ 새 문서 세트</button>
         <p className="sidebar-help">기능리스트·사용자 매뉴얼 필수<br />상담서·시험합의서·제품 정보·제품설명서 선택</p>
       </aside>
       <main className="workspace-main">
-        <div className="workspace-document-tab"><span className="tab-marker" />{pageTitle}<span className="workspace-tab-caption">{restoring?'저장 작업 불러오는 중…':workspace?workspace.name:submissionId?'문서 세트 연결됨':'새 시험 작업'}</span></div>
+        <div className="workspace-document-tab"><span className="tab-marker" />{pageTitle}<span className="workspace-tab-caption">{restoring?'시험 작업 불러오는 중…':workspace?workspace.name:workspaceName.trim()||'새 시험 작업'}</span></div>
         <div className="workspace-page-heading"><div><p>시험 작업 / {pageTitle}</p><h1>{pageTitle}</h1></div>
           <span className={`workspace-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`} role="status">{validating && <span className="spinner" aria-hidden="true" />}{validationLabel}</span>
         </div>
@@ -489,7 +469,6 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
           <div>
             <h2>문서 선택 <span>{registeredCount} / 6 · 필수 {requiredReadyCount} / 2</span></h2>
           </div>
-          {submissionId && <button className="text-button" type="button" onClick={startNewSet} disabled={busy}>새 문서 세트</button>}
         </div>
 
         <div className={`bulk-drop ${dragging ? 'is-dragging' : ''}`}
@@ -528,7 +507,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
                   <div className="document-title-line">
                     <h3>{title}</h3>
                     <span className={`status-label status-${state}`}>
-                      {state === 'uploading' ? '업로드 중' : state === 'success' ? '완료' : state === 'error' ? '오류' : required ? '필수' : '선택'}
+                      {state === 'uploading' ? '등록 중' : state === 'success' ? '완료' : state === 'error' ? '오류' : required ? '필수' : '선택'}
                     </span>
                   </div>
                   <p className="document-filename">{selectedFile?.name || document?.originalFilename || '선택한 파일 없음'}</p>
@@ -567,59 +546,59 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
                     <span>{selectedFile ? '파일 변경' : document?.status === 'FAILED' ? '실패 문서 교체' : document && aiDelivery.status === 'BLOCKED' ? '문서 교체' : document ? '등록 완료' : '파일 선택'}</span>
                   </label>
                   {selectedFile && (!document || isReplaceable(document)) && (
-                    <button className="upload-one" type="button" disabled={busy} onClick={() => requestUpload([id])}>업로드</button>
+                    <button className="upload-one" type="button" disabled={busy} onClick={() => requestUpload([id])}>등록</button>
                   )}
                 </div>
-                {state === 'uploading' && <p className="document-progress" role="status"><span className="spinner" aria-hidden="true" /> 문서 업로드·텍스트 추출 중…</p>}
+                {state === 'uploading' && <p className="document-progress" role="status"><span className="spinner" aria-hidden="true" /> 자료 등록·글자 추출 중…</p>}
                 {validating && document?.status === 'PARSED' && <p className="document-progress" role="status"><span className="spinner" aria-hidden="true" /> Jev 가독성·제품 일치 여부 검증 중…</p>}
               </article>
             )
           })}
         </div>
 
-        <p className="reference-role-note">6종 문서는 Claude가 시험 세트를 이해하기 위한 참고 자료입니다. 결함 후보는 사용자 매뉴얼·제품설명서에만 냅니다.</p>
+        <p className="reference-role-note">6종 문서는 Claude가 시험 작업을 이해하기 위한 참고 자료입니다. 결함 후보는 사용자 매뉴얼·제품설명서에만 냅니다.</p>
         <div className="upload-footer">
           <div className="format-note">
             <span className="note-mark">i</span>
             <span>PDF · Excel · HWP · Word <small>파일당 최대 100 MB</small></span>
           </div>
           <button className="primary-button" type="button" disabled={busy || selectedCount === 0} onClick={() => requestUpload(roles.map(({ id }) => id))}>
-            {busy ? '업로드·추출 중…' : `자료 업로드·검증${selectedCount ? ` · ${selectedCount}` : ''}`}
+            {busy ? '등록·검증 요청 중…' : `자료 등록·검증${selectedCount ? ` · ${selectedCount}` : ''}`}
           </button>
         </div>
         {manualReady && <div className="manual-review-shortcut"><p>검토 대상 문서(사용자 매뉴얼·제품설명서)가 등록되었습니다. 오탈자·지원 종료 SW 표기 등을 검토하는 화면을 확인할 수 있습니다.</p><button type="button" className="primary-button" onClick={() => navigate('manual-review')}>매뉴얼 검토로 이동</button></div>}
         <dialog ref={missingDocumentsDialog} className="dialog tc-dialog" aria-labelledby="missing-documents-title" onCancel={() => setPendingUploadRoles([])}>
           <h2 id="missing-documents-title">필수 문서가 아직 없습니다</h2>
-          <p>{missingCoreRoles.map((role) => roles.find((item) => item.id === role)?.title).join(', ')} 문서가 업로드되지 않았습니다.</p>
-          <p>선택한 파일은 계속 업로드할 수 있습니다. 기능리스트와 매뉴얼이 모두 정상 파싱된 뒤 Jev 사전 점검을 진행합니다.
+          <p>{missingCoreRoles.map((role) => roles.find((item) => item.id === role)?.title).join(', ')} 문서가 아직 등록되지 않았습니다.</p>
+          <p>선택한 문서만 먼저 등록할 수 있습니다. 문서 검증은 기능리스트와 사용자 매뉴얼이 모두 등록된 뒤 진행합니다.
             시험합의서는 선택 문서이며, 없으면 사전 점검 결과에 경고로 표시됩니다.</p>
           <div className="dialog-actions">
-            <button className="primary-button" onClick={continueUploadWithMissingDocuments}>선택한 문서 계속 업로드</button>
+            <button className="primary-button" onClick={continueUploadWithMissingDocuments}>선택한 문서만 등록</button>
             <button className="quiet-button" onClick={() => { setPendingUploadRoles([]); missingDocumentsDialog.current?.close() }}>취소</button>
           </div>
         </dialog>
         </div>
         <div className="workflow-page" hidden={page !== 'crawl'}>
-          {!submissionId && <div className="workspace-empty"><h2>등록된 문서 세트가 없습니다</h2><p>자료를 등록하거나 왼쪽에서 기존 문서 세트를 조회하세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
+          {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료를 등록해 새 시험 작업을 만들거나 왼쪽 ‘시험 작업 불러오기’로 기존 작업을 여세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
           {submissionId && visited.has('crawl') && <PlaywrightSetupPanel active={page === 'crawl'} key={`${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} deliveryStatus={aiDelivery.status} preflight={aiDelivery.preflight} />}
         </div>
         <div className="workflow-page" hidden={page !== 'menu'}>
-          {(!validationReady || aiDelivery.preflight?.generationGate?.allowed === false) && <div className="workspace-empty"><h2>{submissionId ? '문서 검증을 먼저 완료해주세요' : '등록된 문서 세트가 없습니다'}</h2><p>기능리스트·매뉴얼의 Jev 검증을 완료한 뒤 화면 수집 결과로 메뉴트리를 작성할 수 있습니다.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록·검증으로 이동</button></div>}
+          {(!validationReady || aiDelivery.preflight?.generationGate?.allowed === false) && <div className="workspace-empty"><h2>{submissionId ? '문서 검증을 먼저 완료해주세요' : '열린 시험 작업이 없습니다'}</h2><p>기능리스트·매뉴얼의 문서 검증을 완료한 뒤 화면 수집 결과로 메뉴트리를 작성할 수 있습니다.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록·검증으로 이동</button></div>}
           {submissionId && visited.has('menu') && <FunctionalMenuPanel active={page === 'menu'} key={`functional:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} ready={validationReady && aiDelivery.preflight?.generationGate?.allowed !== false} />}
         </div>
         <div className="workflow-page" hidden={page !== 'tc-generate'}>
-          {!submissionId && <div className="workspace-empty"><h2>등록된 문서 세트가 없습니다</h2><p>자료 등록과 메뉴트리 승인을 완료한 뒤 TC를 생성하세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
+          {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료 등록과 메뉴트리 승인을 완료한 뒤 TC를 생성하세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
           {submissionId && visited.has('tc-generate') && <MenuTcPanel active={page === 'tc-generate'} key={`menu-tc:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} onGenerated={setId => setGeneratedTc({ context: `${submissionId}:${memberId}`, setId })} />}
         </div>
         <div className="workflow-page" hidden={page !== 'execution'}>
-          {!submissionId && <div className="workspace-empty"><h2>등록된 문서 세트가 없습니다</h2><p>자료 등록과 TC 생성을 완료한 뒤 시험을 준비하세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
+          {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료 등록과 TC 생성을 완료한 뒤 시험을 준비하세요.</p><button className="primary-button" onClick={() => navigate('documents')}>자료 등록으로 이동</button></div>}
           {submissionId && visited.has('execution') && <TestExecutionPanel active={page === 'execution'} key={`execution:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} preferredSetId={generatedTc?.context === `${submissionId}:${memberId}` ? generatedTc.setId : undefined} />}
         </div>
         <div className="workflow-page" hidden={page !== 'manual-review'}>
           {visited.has('manual-review') && <ManualReviewPanel key={`manual:${submissionId}:${memberId}:${documents.MANUAL?.fileId ?? ''}:${documents.PRODUCT_DESCRIPTION?.fileId ?? ''}`} active={page === 'manual-review'} submissionId={submissionId} memberId={memberId} targets={reviewTargets} references={referenceStatuses} onDocuments={() => navigate('documents')} onCrawl={() => navigate('crawl')} />}
         </div>
         {upcomingPages.filter(item => item.id === 'defects' || item.id === 'reports').map(item => <div key={item.id} className="workflow-page" hidden={page !== item.id}>
-          {!submissionId && <div className="workspace-empty"><h2>등록된 문서 세트가 없습니다</h2><p>자료 등록과 TC 시험을 먼저 진행하세요.</p></div>}
+          {!submissionId && <div className="workspace-empty"><h2>열린 시험 작업이 없습니다</h2><p>자료 등록과 TC 시험을 먼저 진행하세요.</p></div>}
           {submissionId && visited.has(item.id) && item.id === 'reports' && <RegressionPanel active={page === 'reports'} key={`regression:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} />}
           {submissionId && visited.has(item.id) && <ExecutionReviewPanel active={page === item.id} key={`${item.id}:${submissionId}:${memberId}`} submissionId={submissionId} memberId={memberId} reports={item.id === 'reports'} />}
         </div>)}
@@ -633,34 +612,31 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
       <section className="workspace-response" aria-label="처리 결과">
         <div className="response-heading"><h2>처리 결과</h2><div className="response-metrics"><span className={`workspace-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`}>{validationLabel}</span><span>등록 문서 <strong>{registeredCount} / 6</strong></span><span>선택 파일 <strong>{selectedCount}</strong></span></div></div>
         <Tabs defaultValue="status">
-          <TabsList aria-label="처리 결과 보기"><TabsTrigger value="status">진행 상태</TabsTrigger><TabsTrigger value="diagnostics">Jev 검증·진단</TabsTrigger></TabsList>
+          <TabsList aria-label="처리 결과 보기"><TabsTrigger value="status">진행 상태</TabsTrigger><TabsTrigger value="diagnostics">문서 검증 결과</TabsTrigger></TabsList>
           <TabsContent value="status">
-        {submissionId && <p className="set-confirmation"><span /> 문서 세트 연결됨 <code>{submissionId}</code></p>}
         {submissionId && (
           <div className={`ai-delivery ai-delivery-${aiDelivery.status.toLowerCase()}`} role="status">
-            <span>AI 전달: {aiDelivery.status === 'DELIVERED' ? '완료' : aiDelivery.status === 'BLOCKED' ? '사전 점검으로 차단됨' : aiDelivery.status === 'FAILED' ? '실패' : aiDelivery.status === 'PENDING' ? aiDelivery.retryable ? '중단됨' : '진행 중' : '문서 준비 대기'}</span>
+            <span>문서 검증 요청: {aiDelivery.status === 'DELIVERED' ? '완료' : aiDelivery.status === 'BLOCKED' ? '검증에서 차단됨' : aiDelivery.status === 'FAILED' ? '실패' : aiDelivery.status === 'PENDING' ? aiDelivery.retryable ? '중단됨' : '진행 중' : '필수 자료 대기'}</span>
             {aiDelivery.status === 'BLOCKED' && <span>문서 원본과 추출 텍스트는 보관됩니다. 아래 사유를 확인하고 문서를 교체하면 같은 세트가 다시 점검됩니다.</span>}
             {aiDelivery.status === 'FAILED' && <span>{aiDelivery.lastError}</span>}
-            {aiDelivery.status === 'PENDING' && aiDelivery.retryable && <span>오래된 전달 시도를 복구할 수 있습니다.</span>}
-            {aiDelivery.retryable && <button className="quiet-button" type="button" onClick={() => void retryAiDelivery()} disabled={busy}>{aiDelivery.status === 'PENDING' ? '전달 복구' : '전달 재시도'}</button>}
-            {aiDelivery.status === 'DELIVERED' && <span>문서 업로드 완료 · AI 전달 완료</span>}
+            {aiDelivery.status === 'PENDING' && aiDelivery.retryable && <span>멈춘 검증 요청을 복구할 수 있습니다.</span>}
+            {aiDelivery.retryable && <button className="quiet-button" type="button" onClick={() => void retryAiDelivery()} disabled={busy}>{aiDelivery.status === 'PENDING' ? '검증 요청 복구' : '검증 다시 요청'}</button>}
             {validating && <p className="document-progress"><span className="spinner" aria-hidden="true" /> Jev에서 문서 가독성과 동일 제품 여부를 확인하고 있습니다.</p>}
           </div>
         )}
-        {!submissionId && <p className="response-empty">문서를 등록하면 업로드 상태와 Jev 검증 결과가 여기에 표시됩니다.</p>}
+        {!submissionId && <p className="response-empty">자료를 등록하면 등록 상태와 문서 검증 결과가 여기에 표시됩니다.</p>}
           </TabsContent>
           <TabsContent value="diagnostics">
             {aiDelivery.preflight ? (
               <div className={`preflight-result preflight-${aiDelivery.preflight.decision.toLowerCase()}`}>
-                <strong>LLM 사전 점검: {aiDelivery.preflight.decision === 'BLOCKED' ? '중단 권고' : aiDelivery.preflight.decision === 'READY_WITH_WARNINGS' ? '경고 후 진행' : '통과'}</strong>
+                <strong>문서 검증(Jev): {aiDelivery.preflight.decision === 'BLOCKED' ? '중단 권고' : aiDelivery.preflight.decision === 'READY_WITH_WARNINGS' ? '경고 후 진행' : '통과'}</strong>
                 <PreflightWarningDetails warnings={aiDelivery.preflight.warnings}
                   diagnostics={aiDelivery.preflight.diagnostics} />
               </div>
-            ) : <p className="response-empty">{validating ? 'Jev 검증 중입니다. 완료되면 진단을 표시합니다.' : '아직 검증 결과가 없습니다.'}</p>}
+            ) : <p className="response-empty">{validating ? '문서 검증 중입니다. 완료되면 결과를 표시합니다.' : '아직 검증 결과가 없습니다.'}</p>}
           </TabsContent>
         </Tabs>
       </section>
-      <footer className="page-footer"><span>AutoTest · 시험 문서 작업</span><span>문서 등록 → 화면 수집 → 메뉴트리</span></footer>
       </main>
       </div>
     </div>

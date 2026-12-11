@@ -16,7 +16,7 @@ public class ExecutionReviewService {
     public ExecutionReviewService(JdbcTemplate jdbc,SubmissionRepository submissions,TestExecutionService executions){this.jdbc=jdbc;this.submissions=submissions;this.executions=executions;}
     private ProductDescriptionException invalid(HttpStatus status,String code,String message){return new ProductDescriptionException(status,code,message);}
     private ObjectNode closed(UUID submission,long member,UUID run){
-        var owner=submissions.findByIdForUpdate(SubmissionId.of(submission)).orElseThrow(()->invalid(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","문서 세트를 찾을 수 없습니다."));
+        var owner=submissions.findByIdForUpdate(SubmissionId.of(submission)).orElseThrow(()->invalid(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","시험 작업을 찾을 수 없습니다."));
         if(owner.memberId().value()!=member)throw invalid(HttpStatus.FORBIDDEN,"FORBIDDEN","접근할 수 없습니다.");
         var value=(ObjectNode)executions.status(submission,member,run).path("run");
         if(Set.of("PREPARED","WAITING_EXECUTOR","RUNNING").contains(value.path("status").asText()))throw invalid(HttpStatus.CONFLICT,"EXECUTION_NOT_CLOSED","실행이 끝난 뒤 검토·재시험하세요.");

@@ -49,7 +49,7 @@ export function ExecutorStatus({ memberId }: { memberId: string }) {
       {!error && state?.busy && state.jobs.length === 0 && <p>실행기가 작업을 정리 중이거나 다른 회원의 작업이 사용 중입니다. 현재 계정으로 중지할 수 있는 작업이 없습니다.</p>}
       {state?.jobs.map(job => <article className="executor-job" key={job.id}>
         <strong>{title(job)} · {job.status === 'RUNNING' ? '진행 중' : '실행 대기'}</strong>
-        <dl><dt>문서 세트</dt><dd>{job.submissionId}</dd><dt>작업 ID</dt><dd>{job.id}</dd><dt>요청 시각</dt><dd>{new Date(job.createdAt).toLocaleString('ko-KR')}</dd>{job.kind === 'CRAWL' && <><dt>저장 화면</dt><dd>{job.pageCount}개</dd></>}</dl>
+        <dl><dt>시험 작업 ID</dt><dd>{job.submissionId}</dd><dt>실행 ID</dt><dd>{job.id}</dd><dt>요청 시각</dt><dd>{new Date(job.createdAt).toLocaleString('ko-KR')}</dd>{job.kind === 'CRAWL' && <><dt>저장 화면</dt><dd>{job.pageCount}개</dd></>}</dl>
         {selected === job.id ? <div><p>이 작업을 중지할까요? 이미 저장된 결과는 보존됩니다.</p><button className="primary-button" disabled={stopping} onClick={() => void stop(job)}>{stopping ? '중지 요청 중' : '중지 확인'}</button> <button className="quiet-button" disabled={stopping} onClick={() => setSelected(null)}>계속 실행</button></div> : <button className="quiet-button" disabled={stopping} onClick={() => setSelected(job.id)}>작업 중지</button>}
       </article>)}
       <button className="quiet-button" onClick={() => void refresh()}>새로고침</button>

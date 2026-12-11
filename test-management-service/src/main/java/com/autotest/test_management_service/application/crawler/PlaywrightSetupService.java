@@ -93,9 +93,9 @@ public class PlaywrightSetupService {
 
     private Verified verifyReadySubmission(UUID id, long memberId) {
         var submission = submissions.findById(SubmissionId.of(id))
-                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
+                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
         if (submission.memberId().value() != memberId)
-            throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 문서 세트에 접근할 수 없습니다.");
+            throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 시험 작업에 접근할 수 없습니다.");
         var docs = submissions.deliveryDocuments(submissions.findDocumentsBySubmissionId(SubmissionId.of(id)));
         var roles = docs.stream().map(d -> d.role()).collect(java.util.stream.Collectors.toSet());
         if (docs.size() < 2 || docs.size() > 3 || roles.size() != docs.size()
@@ -126,8 +126,8 @@ public class PlaywrightSetupService {
     }
 
     public boolean trustedTargetCertificate(UUID id,long memberId,String targetUrl) {
-        var submission=repository.findById(SubmissionId.of(id)).orElseThrow(()->error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","문서 세트를 찾을 수 없습니다."));
-        if(submission.memberId().value()!=memberId)throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 문서 세트에 접근할 수 없습니다.");
+        var submission=repository.findById(SubmissionId.of(id)).orElseThrow(()->error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","시험 작업을 찾을 수 없습니다."));
+        if(submission.memberId().value()!=memberId)throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 시험 작업에 접근할 수 없습니다.");
         String origin=CrawlAutomation.origin(targetUrl);
         var current=get(id,memberId);
         if(current!=null&&origin.equals(CrawlAutomation.origin(current.targetUrl())))return Boolean.TRUE.equals(current.automation().ignoreHTTPSErrors());
@@ -168,7 +168,7 @@ public class PlaywrightSetupService {
         Verified initial = verifyReadySubmission(id, memberId);
         transactions.execute(tx -> {
             repository.findByIdForUpdate(SubmissionId.of(id))
-                    .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
+                    .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
             Verified current = verifyReadySubmission(id, memberId);
             if (!initial.digest().equals(current.digest()))
                 throw error(HttpStatus.CONFLICT, "DOCUMENT_VERSION_MISMATCH", "준비 설정을 저장하는 동안 문서가 변경되었습니다.");

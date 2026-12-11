@@ -72,4 +72,15 @@ class SubmissionWorkspaceIntegrationTest {
         assertEquals(newer,service.list(900007,0,1).getFirst().id());
         assertEquals(older,service.list(900007,1,1).getFirst().id());
     }
+    @Test void searchFindsByNamePartOrIdPrefixAndTreatsWildcardsAsText()throws Exception{
+        var neo=submission(900008);var other=submission(900008);var plain=submission(900008);
+        service.update(neo,900008,"NeoFlow Server 1.0.3","documents");service.update(other,900008,"업무노트 100%_판","documents");
+        assertEquals(java.util.List.of(neo),service.list(900008,0,20,"neoflow").stream().map(SubmissionWorkspaceService.Workspace::id).toList());
+        assertEquals(java.util.List.of(plain),service.list(900008,0,20,plain.toString().substring(0,8)).stream().map(SubmissionWorkspaceService.Workspace::id).toList());
+        assertEquals(java.util.List.of(other),service.list(900008,0,20,"100%_").stream().map(SubmissionWorkspaceService.Workspace::id).toList());
+        assertEquals(java.util.List.of(other),service.list(900008,0,20,"%").stream().map(SubmissionWorkspaceService.Workspace::id).toList());
+        assertTrue(service.list(900008,0,20,"a_b").isEmpty());
+        assertTrue(service.list(900009,0,20,"neoflow").isEmpty());
+        mvc.perform(get("/api/submissions/workspaces?search=NeoFlow").header("X-Member-Id",900008)).andExpect(status().isOk()).andExpect(jsonPath("$.workspaces.length()").value(1));
+    }
 }

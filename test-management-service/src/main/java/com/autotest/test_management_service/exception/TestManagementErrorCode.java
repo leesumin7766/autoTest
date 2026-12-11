@@ -80,7 +80,7 @@ public enum TestManagementErrorCode implements BaseErrorCode {
     AGENT_AUTH_INVALID("수집 연결의 인증이 만료되었거나 유효하지 않습니다. 연결 설정을 다시 확인해 주세요.", HttpStatus.UNAUTHORIZED),
     INTERNAL_AUTH_INVALID("요청 인증을 확인하지 못했습니다. 연결 설정을 다시 확인해 주세요.", HttpStatus.UNAUTHORIZED),
     // 403
-    FORBIDDEN("이 문서 세트에 접근할 수 없습니다.", HttpStatus.FORBIDDEN),
+    FORBIDDEN("이 시험 작업에 접근할 수 없습니다.", HttpStatus.FORBIDDEN),
     // 404
     AGENT_NOT_FOUND("실행기를 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     CRAWL_NOT_FOUND("이어서 진행할 수집을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
@@ -91,7 +91,7 @@ public enum TestManagementErrorCode implements BaseErrorCode {
     MENU_EVIDENCE_NOT_FOUND("근거를 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     MENU_JOB_NOT_FOUND("메뉴트리 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     PAGE_NOT_FOUND("수집 화면을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
-    SUBMISSION_NOT_FOUND("문서 세트를 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
+    SUBMISSION_NOT_FOUND("시험 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     TC_JOB_NOT_FOUND("TC 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     TC_SET_NOT_FOUND("TC 생성 결과를 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     // 409

@@ -100,9 +100,9 @@ public class TcGenerationService {
 
     private void authorize(UUID id, long memberId) {
         var submission = submissions.findById(SubmissionId.of(id))
-                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
+                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
         if (!submission.memberId().value().equals(memberId)) {
-            throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 문서 세트에 접근할 수 없습니다.");
+            throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 시험 작업에 접근할 수 없습니다.");
         }
     }
 
@@ -163,7 +163,7 @@ public class TcGenerationService {
         try {
             jobId = transactions.execute(tx -> {
                 repository.findByIdForUpdate(SubmissionId.of(id))
-                        .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
+                        .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
                 input[0] = verifiedInput(id, memberId);
                 var existing = jdbc.queryForList("SELECT job_id FROM tc_generation_jobs WHERE submission_id=? AND input_digest=? "
                         + "AND status IN ('GENERATING','COMPLETED') ORDER BY approved_at DESC LIMIT 1", id, input[0].digest());

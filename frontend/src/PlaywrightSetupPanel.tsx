@@ -186,7 +186,7 @@ export function PlaywrightSetupPanel({ submissionId, memberId, deliveryStatus, p
   return <section className="playwright-setup" aria-label="Playwright 실행 준비">
     <h2>제품 접속 설정</h2>
     {!ready && <div className="playwright-gate" role="status"><strong>{preflight?.decision === 'BLOCKED'
-      ? 'Jev 검증이 차단되었습니다. 문서를 확인하고 다시 검증해 주세요.' : 'Jev 문서 검증이 통과되면 준비 설정을 입력할 수 있습니다.'}</strong></div>}
+      ? '문서 검증이 차단되었습니다. 01 자료 등록에서 문서를 확인하고 다시 검증해 주세요.' : '01 자료 등록의 문서 검증이 끝나면 접속 설정을 입력할 수 있습니다.'}</strong></div>}
     {ready && <>
       {preflight && <PreflightWarningDetails warnings={preflight.warnings} diagnostics={preflight.diagnostics} />}
       {!loaded && !error && <p role="status">저장된 설정을 확인하고 있습니다…</p>}

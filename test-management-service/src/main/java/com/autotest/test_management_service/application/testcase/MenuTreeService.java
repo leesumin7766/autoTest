@@ -68,9 +68,9 @@ public class MenuTreeService {
 
     private List<com.autotest.test_management_service.domain.submission.SubmittedDocument> readyDocuments(UUID id, long memberId) {
         var submission = submissions.findById(SubmissionId.of(id))
-                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
+                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
         if (!submission.memberId().value().equals(memberId))
-            throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 문서 세트에 접근할 수 없습니다.");
+            throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 시험 작업에 접근할 수 없습니다.");
         var docs = submissions.deliveryDocuments(submissions.findDocumentsBySubmissionId(SubmissionId.of(id)));
         var roles = docs.stream().map(d -> d.role()).collect(java.util.stream.Collectors.toSet());
         if (!roles.containsAll(Set.of(com.autotest.test_management_service.domain.submission.SubmissionType.FUNCTION_LIST,
@@ -203,7 +203,7 @@ public class MenuTreeService {
             throw error(HttpStatus.BAD_REQUEST, "MENU_TREE_INVALID", "메뉴 트리를 전달해야 합니다.");
         return transactions.execute(tx -> {
             repository.findByIdForUpdate(SubmissionId.of(id))
-                    .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
+                    .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
             var docs = readyDocuments(id, memberId);
             String digest = DocumentDigest.of(docs);
             var rows = jdbc.query("SELECT member_id, manual_file_id, document_digest, tree_json FROM menu_tree_approvals WHERE submission_id=?",
@@ -321,7 +321,7 @@ public class MenuTreeService {
 
     private void authorize(UUID id, long memberId) {
         var submission = submissions.findById(SubmissionId.of(id))
-                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
-        if (!submission.memberId().value().equals(memberId)) throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 문서 세트에 접근할 수 없습니다.");
+                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
+        if (!submission.memberId().value().equals(memberId)) throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 시험 작업에 접근할 수 없습니다.");
     }
 }

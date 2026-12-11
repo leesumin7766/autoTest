@@ -198,7 +198,7 @@ public class ProductDescriptionService {
     private Submission authorize(UUID submissionId, long memberId) {
         Submission submission = submissions.findById(SubmissionId.of(submissionId))
                 .orElseThrow(() -> new ProductDescriptionException(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND",
-                        "문서 세트를 찾을 수 없습니다."));
+                        "시험 작업을 찾을 수 없습니다."));
         requireOwner(submission, memberId);
         return submission;
     }
@@ -206,14 +206,14 @@ public class ProductDescriptionService {
     private Submission lockOwned(UUID submissionId, long memberId) {
         Submission submission = submissionRepository.findByIdForUpdate(SubmissionId.of(submissionId))
                 .orElseThrow(() -> new ProductDescriptionException(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND",
-                        "문서 세트를 찾을 수 없습니다."));
+                        "시험 작업을 찾을 수 없습니다."));
         requireOwner(submission, memberId);
         return submission;
     }
 
     private void requireOwner(Submission submission, long memberId) {
         if (!submission.memberId().value().equals(memberId)) {
-            throw new ProductDescriptionException(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 문서 세트에 접근할 수 없습니다.");
+            throw new ProductDescriptionException(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 시험 작업에 접근할 수 없습니다.");
         }
     }
 

@@ -40,8 +40,8 @@ public class UploadedMenuService {
 
     public ObjectNode upload(UUID submission, long member, String filename, byte[] bytes, String productName) {
         var found = submissions.findById(SubmissionId.of(submission))
-                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "문서 세트를 찾을 수 없습니다."));
-        if (found.memberId().value() != member) throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 문서 세트에 접근할 수 없습니다.");
+                .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "SUBMISSION_NOT_FOUND", "시험 작업을 찾을 수 없습니다."));
+        if (found.memberId().value() != member) throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 시험 작업에 접근할 수 없습니다.");
         setups.get(submission, member); // 자료 등록·검증 상태 확인
         String digest = DocumentDigest.of(persistence.deliveryDocuments(persistence.findDocumentsBySubmissionId(SubmissionId.of(submission))));
         String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT);

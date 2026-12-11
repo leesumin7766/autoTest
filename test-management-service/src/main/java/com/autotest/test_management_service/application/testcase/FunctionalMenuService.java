@@ -41,7 +41,7 @@ public class FunctionalMenuService {
     @EventListener(ApplicationReadyEvent.class) public void recover(){jdbc.update("UPDATE functional_menu_jobs SET status=CASE WHEN output IS NULL THEN 'FAILED' ELSE 'DRAFT' END,output=CASE WHEN output IS NULL THEN NULL ELSE jsonb_set(output,'{completionStatus}','\"PARTIAL\"') END,error_code='INTERRUPTED',updated_at=now() WHERE status='GENERATING'");}
     @jakarta.annotation.PreDestroy public void close(){executor.shutdownNow();}
     private ProductDescriptionException error(HttpStatus status,String code,String text){return new ProductDescriptionException(status,code,text);}
-    private void owner(UUID id,long member){var found=submissions.findById(SubmissionId.of(id)).orElseThrow(()->error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","문서 세트를 찾을 수 없습니다."));if(found.memberId().value()!=member)throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 문서 세트에 접근할 수 없습니다.");}
+    private void owner(UUID id,long member){var found=submissions.findById(SubmissionId.of(id)).orElseThrow(()->error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","시험 작업을 찾을 수 없습니다."));if(found.memberId().value()!=member)throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 시험 작업에 접근할 수 없습니다.");}
     private String digest(UUID id){return DocumentDigest.of(persistence.deliveryDocuments(persistence.findDocumentsBySubmissionId(SubmissionId.of(id))));}
     private JsonNode parse(String value){try{return mapper.readTree(value);}catch(Exception e){throw new IllegalStateException("MENU_STORAGE_INVALID");}}
     private ObjectNode snapshot(UUID id,long member,UUID crawl,String product){

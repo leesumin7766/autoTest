@@ -27,8 +27,8 @@ public class MenuTcService {
     private ProductDescriptionException conflict(String code, String message) { return new ProductDescriptionException(HttpStatus.CONFLICT, code, message); }
     private void owner(UUID submission, long member, boolean lock) {
         var id=SubmissionId.of(submission);
-        var value=(lock ? submissions.findByIdForUpdate(id) : submissions.findById(id)).orElseThrow(() -> new ProductDescriptionException(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","문서 세트를 찾을 수 없습니다."));
-        if(value.memberId().value()!=member)throw new ProductDescriptionException(HttpStatus.FORBIDDEN,"FORBIDDEN","이 문서 세트에 접근할 수 없습니다.");
+        var value=(lock ? submissions.findByIdForUpdate(id) : submissions.findById(id)).orElseThrow(() -> new ProductDescriptionException(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","시험 작업을 찾을 수 없습니다."));
+        if(value.memberId().value()!=member)throw new ProductDescriptionException(HttpStatus.FORBIDDEN,"FORBIDDEN","이 시험 작업에 접근할 수 없습니다.");
     }
     private JsonNode parse(String json) { try { return mapper.readTree(json); } catch(Exception bad) { throw new IllegalStateException("TC_STORAGE_INVALID",bad); } }
     public ArrayNode features(JsonNode menu, Map<String,String> overrides) {

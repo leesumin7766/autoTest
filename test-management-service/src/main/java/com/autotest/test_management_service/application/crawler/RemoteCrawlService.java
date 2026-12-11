@@ -97,8 +97,8 @@ public class RemoteCrawlService {
     public void seen(UUID agent) { jdbc.update("UPDATE crawl_agents SET last_seen_at=now() WHERE agent_id=? AND disabled=false",agent); }
     private void owner(UUID submission,long member) {
         var rows=jdbc.query("SELECT member_id FROM submissions WHERE submission_id=?",(rs,n)->rs.getLong(1),submission);
-        if(rows.isEmpty()) throw error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","문서 세트를 찾을 수 없습니다.");
-        if(rows.getFirst()!=member) throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 문서 세트에 접근할 수 없습니다.");
+        if(rows.isEmpty()) throw error(HttpStatus.NOT_FOUND,"SUBMISSION_NOT_FOUND","시험 작업을 찾을 수 없습니다.");
+        if(rows.getFirst()!=member) throw error(HttpStatus.FORBIDDEN,"FORBIDDEN","이 시험 작업에 접근할 수 없습니다.");
     }
     private void recover() {
         jdbc.update("""
