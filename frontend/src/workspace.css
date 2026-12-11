@@ -233,7 +233,7 @@
 .retry-list summary { cursor: pointer; overflow-wrap: anywhere; }
 .retry-list small { color: #b45309; margin-left: 8px; font-size: 12px; }
 .retry-list p { color: #6b7280; margin: 6px 0 0!important; font-size: 12px; overflow-wrap: anywhere; }
-.workspace .saved-workspace { display: grid; gap: 8px; padding: 16px 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.workspace .saved-workspace { display: grid; gap: 8px; padding: 0 12px; }
 .workspace .saved-workspace label { display: grid; gap: 6px; }
 .workspace .saved-workspace small { color: #6b7280; font-size: 11px; overflow-wrap: anywhere; }
 .workspace .saved-workspace input { width: 100%; min-width: 0; box-sizing: border-box; }
@@ -351,5 +351,5 @@
 .verdict-fixed { color: #067647; }
 .verdict-not_fixed { color: #b42318; }
 .verdict-partial { color: #b54708; }
-.workspace .saved-workspace + .saved-workspace { border-top: 0; padding-top: 0; }
-.workspace .workspace-nav + .saved-workspace { margin-top: 12px; }
+.workspace .saved-workspace + .saved-workspace { margin-top: 8px; }
+.workspace .workspace-nav + .saved-workspace { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--line); }

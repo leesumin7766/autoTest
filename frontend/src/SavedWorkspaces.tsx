@@ -19,9 +19,9 @@ export function SavedWorkspaces({section,memberId,workspace,name,onNameChange,on
   const open=async(id:string)=>{setError('');try{await onOpen(id);dialog.current?.close()}catch(e){setError(e instanceof Error?e.message:'시험 작업을 불러오지 못했습니다.')}}
   const renamed=!!workspace&&!!name.trim()&&name.trim()!==workspace.name
   if(section==='name')return <section className="saved-workspace" aria-label="시험 작업 이름">
-    <label><span>이름</span><input aria-label="시험 작업 이름" value={name} maxLength={120} disabled={busy} onChange={e=>onNameChange(e.target.value)} placeholder={workspace?'':'예: NeoFlow Server 1.0.3'} /></label>
-    {workspace?<button type="button" className="quiet-button" disabled={busy||!renamed} onClick={()=>void onRename()}>이름 저장</button>
-      :<small>첫 자료를 등록하면 이 이름으로 저장됩니다. 비워 두면 자동으로 이름을 붙입니다.</small>}
+    <input aria-label="시험 작업 이름" value={name} maxLength={120} disabled={busy} onChange={e=>onNameChange(e.target.value)} placeholder="시험 작업 이름 (예: NeoFlow 1.0.3)"
+      title="비워 두면 첫 자료를 등록할 때 '시험 작업 <ID 앞 8자리>'로 저장됩니다." />
+    {workspace&&<button type="button" className="quiet-button" disabled={busy||!renamed} onClick={()=>void onRename()}>이름 저장</button>}
   </section>
   return <section className="saved-workspace saved-workspace-actions" aria-label="시험 작업 불러오기">
       <button type="button" className="quiet-button" disabled={busy} onClick={()=>{setItems([]);setError('');dialog.current?.showModal();void load(0)}}>시험 작업 불러오기</button>
