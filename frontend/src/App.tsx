@@ -439,7 +439,6 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
       <header className="topbar">
         <Wordmark />
         <ExecutorStatus memberId={memberId} />
-        <span className="system-state"><span /> {validationLabel}</span>
         {sessionControls}
       </header>
 
@@ -456,10 +455,9 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
         <SavedWorkspaces section="actions" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
       </aside>
       <main className="workspace-main">
-        <div className="workspace-document-tab"><span className="tab-marker" />{pageTitle}<span className="workspace-tab-caption">{restoring?'시험 작업 불러오는 중…':workspace?workspace.name:workspaceName.trim()||'새 시험 작업'}</span></div>
-        <div className="workspace-page-heading"><div><h1>{pageTitle}</h1></div>
-          <span className={`workspace-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`} role="status">{validating && <span className="spinner" aria-hidden="true" />}{validationLabel}</span>
-        </div>
+        {/* 단계 이름은 왼쪽 메뉴와 이 탭에만 둔다. 문서 검증 상태는 작업에 딸린 정보라 작업 이름 옆에 둔다 */}
+        <div className="workspace-document-tab"><span className="tab-marker" /><h1 className="workspace-tab-title">{pageTitle}</h1><span className="workspace-tab-caption">{restoring?'시험 작업 불러오는 중…':workspace?workspace.name:workspaceName.trim()||'새 시험 작업'}</span>
+          <span className={`workspace-badge workspace-tab-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`} role="status">{validating && <span className="spinner" aria-hidden="true" />}{validationLabel}</span></div>
       <section className="document-section">
       {restoring&&<p className="global-notice" role="status"><span className="spinner" /> 저장된 시험 작업과 자료를 복원하고 있습니다…</p>}
       {notice && <p className="global-notice" role="alert">{notice}</p>}
