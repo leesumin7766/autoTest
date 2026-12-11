@@ -631,7 +631,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
         </section>)}
       </section>
       <section className="workspace-response" aria-label="처리 결과">
-        <div className="response-heading"><h2>처리 결과</h2><div className="response-metrics"><span className={`workspace-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`}>{validationLabel}</span><span>등록 문서 <strong>{registeredCount} / 3</strong></span><span>선택 파일 <strong>{selectedCount}</strong></span></div></div>
+        <div className="response-heading"><h2>처리 결과</h2><div className="response-metrics"><span className={`workspace-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`}>{validationLabel}</span><span>등록 문서 <strong>{registeredCount} / 6</strong></span><span>선택 파일 <strong>{selectedCount}</strong></span></div></div>
         <Tabs defaultValue="status">
           <TabsList aria-label="처리 결과 보기"><TabsTrigger value="status">진행 상태</TabsTrigger><TabsTrigger value="diagnostics">Jev 검증·진단</TabsTrigger></TabsList>
           <TabsContent value="status">

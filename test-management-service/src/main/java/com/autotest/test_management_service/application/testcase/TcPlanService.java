@@ -57,8 +57,16 @@ public class TcPlanService {
         var out=mapper.createObjectNode();
         if(rows.isEmpty())out.put("status","NONE");else out.setAll(rows.getFirst());
         out.put("configured",configured());
+        out.put("screensAvailable",latestCrawl(submission,member)!=null);
         if(configured())out.set("model",model());
         return out;
+    }
+
+    /** The newest completed 02 crawl with captured screens; the plan reads its screens. Null when there is none. */
+    private UUID latestCrawl(UUID submission,long member){
+        var crawl=jdbc.query("SELECT j.job_id FROM playwright_crawl_jobs j WHERE j.submission_id=? AND j.member_id=? AND j.purpose='CRAWL' AND j.status='COMPLETED' AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id) ORDER BY j.created_at DESC LIMIT 1",
+            (rs,n)->UUID.fromString(rs.getString(1)),submission,member);
+        return crawl.isEmpty()?null:crawl.getFirst();
     }
 
     public ObjectNode start(UUID submission,long member,UUID set){return start(submission,member,set,false);}
@@ -68,9 +76,7 @@ public class TcPlanService {
         var source=cases.status(submission,member,set).path("set");
         if(source.path("stale").asBoolean())throw error(HttpStatus.CONFLICT,"EXECUTION_SOURCE_CHANGED","메뉴트리·문서가 변경되었습니다. TC를 다시 생성하세요.");
         if(!configured())throw error(HttpStatus.SERVICE_UNAVAILABLE,"TC_PLAN_NOT_CONFIGURED","Claude 검토 서비스가 설정되지 않았습니다.");
-        var crawl=jdbc.query("SELECT j.job_id FROM playwright_crawl_jobs j WHERE j.submission_id=? AND j.member_id=? AND j.purpose='CRAWL' AND j.status='COMPLETED' AND EXISTS(SELECT 1 FROM playwright_crawl_pages p WHERE p.job_id=j.job_id) ORDER BY j.created_at DESC LIMIT 1",
-            (rs,n)->UUID.fromString(rs.getString(1)),submission,member);
-        UUID crawlJob=crawl.isEmpty()?null:crawl.getFirst();
+        UUID crawlJob=latestCrawl(submission,member);
         var plan=mapper.createObjectNode().put("startedAt",Instant.now().toString()).put("featureCount",0).put("doneCount",0);var kept=plan.putArray("features");
         plan.set("model",model());
         if(!all){

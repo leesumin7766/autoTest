@@ -13,6 +13,9 @@ type Tc = ReadBindingCase & { id: string; tcId: string; featureId: string; featu
 type TcSet = { setId: string; stale: boolean; output: { productName: string; testCases: Tc[] } }
 type LlmUsage = { calls: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number | null; byModel: { purpose: string; model: string; calls: number }[] }
 const judgeLabel = (name?: string) => name === 'CLAUDE' ? 'Claude' : 'Jev'
+
+// 화면 문구에 쓰는 모델 이름. 로컬 모델은 Ollama 버전 이름으로 구분한다(gemma4:… · qwen3:…).
+const modelLabel = (model?: string) => !model ? '계획 모델' : model.startsWith('claude') ? 'Claude' : model.startsWith('gemma') ? 'Gemma' : model.startsWith('qwen') ? 'Qwen' : '로컬 모델'
 export type Item = { confidence?: number; judgmentDetails?: Record<string, {choice?: string; confidence?: number}>; judgedBy?: string; llmUsage?: LlmUsage; shadowJudgment?: { judgedBy: string; result?: string | null; proposedResult?: string; confidence?: number; reason?: string; error?: string }; caseId: string; tc: Tc; executionStatus: string; judgmentStatus: string; result: 'P' | 'F' | 'N/A' | null; actualResult: string | null; reason: string | null; evidence: unknown[]; defectCandidate?: boolean; defectDisposition?: string; conditionAssessments?: { conditionId: string; requirementQuote: string; outcome: string; evidenceIds: string[] }[] }
 export type Run = { runId: string; tcSetId: string; status: string; stale: boolean; elapsedMs?: number; completedCount: number; notExecutedCount?: number; excludedCount?: number; reviewCount?: number; pendingCount?: number; errorCount?: number; passCount?: number; failCount?: number; naCount?: number; unjudgedCount?: number; snapshot: { productName: string; allowMutation?: boolean; startedAt?: string; priorElapsedMs?: number; resumedFrom?: string; preservedCount?: number; resumeNeedsReview?: string[]; progress?: { stage: string; round?: number; caseId?: string; trace?: { round:number; planner:string; decision:string; phase:string; explanation:string; rejectedReason?:string; actions:unknown[]; records?:unknown[] }[] }; productVersion?: string; reviewRevision?: number; reviews?: unknown[]; previousAttempts?: unknown[]; retryOf?: string; targetUrl: string; notes: string; errorCode?: string; currentFeatureId?: string; currentCaseId?: string; caseCount: number; groupCount: number; groupResults?: EvidenceGroup[]; groups: { featureId: string; kind: string; featurePath: string[]; caseIds: string[] }[]; items: Item[] } }
 export type View = { run: Run | null; history: { runId: string; status: string; createdAt: string }[]; executorConnected: boolean; judgeConnected: boolean; executorBusy?: boolean; planner?: string; judge?: string; stepModel?: string; readinessIssues?: {code:string;message:string}[] }
@@ -100,9 +103,9 @@ export function TestExecutionPanel({ submissionId, memberId, active = true, pref
   const unjudged = performed.filter(item => !item.result)
   const hasStarted = !!run && (!!run.snapshot.startedAt || running || performed.length > 0 || failedExecution.length > 0 || ['COMPLETED','PARTIAL','FAILED','INTERRUPTED'].includes(run.status))
   const bucket = (item: Item) => item.tc.featureId.startsWith('scope:') && ['NEEDS_CONTEXT','PENDING'].includes(item.executionStatus) ? 'SEPARATE' : item.executionStatus === 'NEEDS_CONTEXT' ? 'INPUT' : item.executionStatus === 'PENDING' ? 'WAITING' : item.executionStatus
-  const plannerName = view.planner?.startsWith('claude') ? 'Claude' : 'Qwen', judgeName = view.judge || 'Jev'
+  const plannerName = modelLabel(view.planner), plannerSubject = plannerName + (plannerName === 'Qwen' || plannerName.endsWith('모델') ? '이' : '가'), judgeName = view.judge || 'Jev'
   const runCost = runItemsCost(run?.snapshot.items || [])
-  const stages: Record<string, string> = { AUTHENTICATING: '저장된 시험 계정 입력·로그인 수행 중', INITIALIZING: `${plannerName}이 최초 URL 복구 확인 중`, SELECTING: `${plannerName}이 TC 적용 범위 확인 중`, CONNECTING: '브라우저 접속·초기 상태 준비', PLANNING: `${plannerName}이 다음 조작 계획 중`, ACTING: 'Playwright 화면 조작·증거 수집', RECHECK: '변경 내용 재조회', JUDGING: `${judgeName}가 수행 증거 판정 중` }
+  const stages: Record<string, string> = { AUTHENTICATING: '저장된 시험 계정 입력·로그인 수행 중', INITIALIZING: `${plannerSubject} 최초 URL 복구 확인 중`, SELECTING: `${plannerSubject} TC 적용 범위 확인 중`, CONNECTING: '브라우저 접속·초기 상태 준비', PLANNING: `${plannerSubject} 다음 조작 계획 중`, ACTING: 'Playwright 화면 조작·증거 수집', RECHECK: '변경 내용 재조회', JUDGING: `${judgeName}가 수행 증거 판정 중` }
   const currentItem = run?.snapshot.items.find(item => item.caseId === run.snapshot.currentCaseId)
   useEffect(() => {
     if (!run || !['WAITING_EXECUTOR', 'RUNNING'].includes(run.status)) return
@@ -120,7 +123,7 @@ export function TestExecutionPanel({ submissionId, memberId, active = true, pref
   return <section className="menu-tc-panel execution-panel" aria-label="시험 실행 관리">
     <div className="section-heading"><h2>시험 실행</h2><button className="quiet-button" disabled={busy || loading} onClick={() => void action(() => load())}>실행 정보 새로고침</button></div>
     <p>5depth 기능별 TC → Playwright 수행·증거 수집 → LLM 판정 → 결과 검토</p>
-    <p className="functional-menu-warning">계획 모델: {view.planner || '확인 중'}{view.stepModel ? ` (단계 조작 ${view.stepModel})` : ''} · 판정: {judgeName}. 프로그램이 메뉴 이동과 완료 기준을 관리하고 {plannerName}이 필요한 조작을 보완합니다. 명시적 문구는 코드로 대조하고 설명형 조건은 {judgeName}가 판정합니다. 정보·증거가 부족하면 검토 대상으로 남깁니다.</p>
+    <p className="functional-menu-warning">계획 모델: {view.planner || '확인 중'}{view.stepModel ? ` (단계 조작 ${view.stepModel})` : ''} · 판정: {judgeName}. 프로그램이 메뉴 이동과 완료 기준을 관리하고 {plannerSubject} 필요한 조작을 보완합니다. 명시적 문구는 코드로 대조하고 설명형 조건은 {judgeName}가 판정합니다. 정보·증거가 부족하면 검토 대상으로 남깁니다.</p>
     {view.executorBusy && !running && <p role="status">화면 수집 또는 다른 시험이 브라우저를 사용 중입니다. 작업 종료 후 실행 정보를 갱신하세요.</p>}
     {!loading && view.readinessIssues?.map(issue => <p key={issue.code} role="status" className="functional-menu-warning">{issue.message}</p>)}
     {error && <p role="alert" className="global-notice error-copy">{error}</p>}

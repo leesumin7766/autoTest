@@ -69,7 +69,7 @@ public class MenuTcService {
         JsonNode menu=source(submission,member,menuJob);
         var source=mapper.createObjectNode().put("kind","APPROVED_MENU").put("submissionId",submission.toString())
             .put("menuJobId",menu.path("jobId").asText()).put("menuRevision",menu.path("revision").asInt())
-            .put("crawlJobId",menu.path("crawlJobId").asText()).put("targetUrl",menu.path("targetUrl").asText());
+            .put("crawlJobId",menu.hasNonNull("crawlJobId")?menu.path("crawlJobId").asText():null).put("targetUrl",menu.path("targetUrl").asText());
         ObjectNode authentication=(ObjectNode)menus.authentication(submission,member,menuJob);
         String target=menu.path("targetUrl").asText();if(target.isBlank())target=authentication.path("targetUrl").asText();source.put("targetUrl",target);
         if(loginUrl!=null&&!loginUrl.isBlank()) {

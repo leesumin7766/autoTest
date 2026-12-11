@@ -1,11 +1,11 @@
 import { apiFetch as fetch } from './apiFetch'
 import { useCallback, useEffect, useState } from 'react'
 
-// 05 시험 계획(LLM: Claude 또는 로컬 Qwen): TC마다 실행·해당 없음 제안·자료 필요·수동을 정하고, 실행 TC에는 화면 기준의 구체 절차를 붙인다.
+// 05 시험 계획(LLM: Claude 또는 로컬 Gemma·Qwen): TC마다 실행·해당 없음 제안·자료 필요·수동을 정하고, 실행 TC에는 화면 기준의 구체 절차를 붙인다.
 type Decision = { caseId: string; tcId: string; decision: 'EXECUTE' | 'NOT_APPLICABLE' | 'NEEDS_INPUT' | 'MANUAL'; answered: boolean; reason: string; evidence: string; steps: string[]; check: string; missing: string[] }
 type Feature = { featureId: string; featurePath: string[]; screen?: { pageIndex: number; url: string }; model?: string; error?: string; decisions?: Decision[] }
 type Model = { provider?: string; model?: string; paid?: boolean }
-type Plan = { status: 'NONE' | 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'INTERRUPTED'; configured: boolean; updatedAt?: string; model?: Model
+type Plan = { status: 'NONE' | 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'INTERRUPTED'; configured: boolean; screensAvailable?: boolean; updatedAt?: string; model?: Model
   plan?: { featureCount?: number; doneCount?: number; features?: Feature[]; counts?: Record<string, number>; usage?: Record<string, number> } }
 
 export const planLabels: Record<string, string> = { EXECUTE: '자동 실행', NOT_APPLICABLE: '해당 없음 제안', NEEDS_INPUT: '시험 자료 필요', MANUAL: '수동 시험' }
@@ -37,7 +37,8 @@ export function TestPlanPanel({ submissionId, memberId, setId, disabled }: { sub
     <summary>시험 계획 (LLM) · {statusLabels[plan?.status || 'NONE']}{plan?.status === 'RUNNING' ? ` ${plan.plan?.doneCount || 0}/${plan.plan?.featureCount || 0}개 기능` : ''}</summary>
     <p className="response-empty">TC는 템플릿에서 만들어져 제품과 딱 맞지 않습니다. 실행 전에 LLM이 기능마다 TC와 02 수집 화면을 보고 TC별로 자동 실행·해당 없음 제안·시험 자료 필요·수동 시험을 정하고, 자동 실행 TC에는 실제 화면 이름으로 쓴 절차를 붙입니다. P/F는 정하지 않습니다. TC 생성 화면에서 수행 방식을 직접 정한 TC는 계획보다 우선합니다. 계획은 다음 "시험 실행 준비"부터 반영됩니다.</p>
     {plan && !plan.configured && <p role="alert">LLM 검토 서비스가 설정되지 않아 계획을 만들 수 없습니다.</p>}
-    {plan?.model?.model && <p>사용 모델: <strong>{plan.model.model}</strong> · {plan.model.provider === 'ollama' ? '로컬(비용 없음, 기능 하나씩 처리해 느림)' : 'Anthropic API(유료)'} <small>모델은 서버 설정 LLM_USE_TC_PLAN=qwen3:8b|qwen3.8:27b|haiku|sonnet|opus 로 바꿉니다.</small></p>}
+    {plan?.model?.model && <p>사용 모델: <strong>{plan.model.model}</strong> · {plan.model.provider === 'ollama' ? '로컬(비용 없음, 기능 하나씩 처리해 느림)' : 'Anthropic API(유료)'} <small>모델은 서버 설정 LLM_USE_TC_PLAN=local|&lt;로컬 모델 버전&gt;|haiku|sonnet|opus 로 바꿉니다.</small></p>}
+    {plan?.screensAvailable === false && <p className="functional-menu-warning">완료된 02 화면 수집이 없어 TC 문구만으로 계획합니다. 실제 화면 이름이 들어간 절차를 받으려면 02 화면 수집을 먼저 완료하세요.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="tc-generate-toolbar">{(!plan || plan.status === 'NONE' || !!failed.length || ['FAILED', 'INTERRUPTED'].includes(plan.status)) && <button className="quiet-button" disabled={disabled || busy || !plan?.configured || plan?.status === 'RUNNING'} onClick={() => void start()}>{plan && plan.status !== 'NONE' ? '못 만든 기능만 다시 만들기' : '시험 계획 만들기'}</button>}
       {plan && plan.status !== 'NONE' && <button className="quiet-button" disabled={disabled || busy || !plan.configured || plan.status === 'RUNNING'} onClick={() => { if (window.confirm('모든 기능의 계획을 처음부터 다시 만듭니다.')) void start(true) }}>전체 다시 만들기</button>}
