@@ -302,7 +302,6 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
       setPage(nextPage);setVisited(new Set(['documents',nextPage]))
       try{localStorage.setItem(`autotest:active-workspace:v1:${memberId}`,id)}catch{ /* List still restores server data. */ }
       if(pendingHubLink.current?.workspace===id)pendingHubLink.current=null
-      setNotice(`‘${saved.name}’ 작업을 불러왔습니다. 각 단계의 저장 이력을 이어서 사용할 수 있습니다.`)
     } catch (error) {
       if(!controller.signal.aborted)setNotice(error instanceof Error ? error.message : '작업을 불러오지 못했습니다.')
       if(!controller.signal.aborted&&pendingHubLink.current?.workspace===id)pendingHubLink.current=null
@@ -327,15 +326,17 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
   useEffect(()=>{
     if(!workspace||workspace.id!==submissionId||restoring)return
     const controller=new AbortController()
-    const timer=setTimeout(()=>{void fetch(`/api/submissions/${submissionId}/workspace`,{method:'PATCH',headers:{'X-Member-Id':memberId,'Content-Type':'application/json'},body:JSON.stringify({lastPage:page}),signal:controller.signal})
-      .catch(error=>{if(!controller.signal.aborted)setNotice(`현재 화면 위치를 저장하지 못했습니다. 산출물은 보존됩니다. ${error.message}`)})},350)
-    return()=>{clearTimeout(timer);controller.abort()}
+    // 마지막 화면 위치는 다시 열 때 쓰는 편의 정보다. 저장에 실패해도 산출물과 무관하므로 알리지 않고 한 번만 다시 시도한다
+    const save=()=>fetch(`/api/submissions/${submissionId}/workspace`,{method:'PATCH',headers:{'X-Member-Id':memberId,'Content-Type':'application/json'},body:JSON.stringify({lastPage:page}),signal:controller.signal})
+    let retry=0
+    const timer=setTimeout(()=>{void save().catch(()=>{if(!controller.signal.aborted)retry=window.setTimeout(()=>{void save().catch(()=>undefined)},5000)})},350)
+    return()=>{clearTimeout(timer);clearTimeout(retry);controller.abort()}
   },[page,submissionId,memberId,workspace?.id,restoring])
 
   const renameWorkspace=async()=>{
     if(!workspace)return
     setBusy(true)
-    try{const response=await fetch(`/api/submissions/${workspace.id}/workspace`,{method:'PATCH',headers:{'X-Member-Id':memberId,'Content-Type':'application/json'},body:JSON.stringify({name:workspaceName.trim()})});const saved=await response.json() as SavedWorkspace;setWorkspace(saved);setWorkspaceName(saved.name);setNotice('시험 작업 이름을 저장했습니다.')}
+    try{const response=await fetch(`/api/submissions/${workspace.id}/workspace`,{method:'PATCH',headers:{'X-Member-Id':memberId,'Content-Type':'application/json'},body:JSON.stringify({name:workspaceName.trim()})});const saved=await response.json() as SavedWorkspace;setWorkspace(saved);setWorkspaceName(saved.name);setNotice('')}
     catch(error){setNotice(error instanceof Error?error.message:'시험 작업 이름을 저장하지 못했습니다.')}
     finally{setBusy(false)}
   }
@@ -444,8 +445,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
 
       <div className="app-shell">
       <aside className="workspace-sidebar" aria-label="작업 탐색">
-        <div className="sidebar-title">시험 작업</div>
-        <SavedWorkspaces memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
+        <SavedWorkspaces section="name" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
         <div className="sidebar-title">진행 단계</div>
         <nav className="workspace-nav" aria-label="작업 단계">
           {workflowPages.map(({ id: value, title: label, step }) =>
@@ -454,11 +454,11 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
               {value === 'documents' && <span className="nav-count">{registeredCount}/6 · 필수 {requiredReadyCount}/2</span>}
             </button>)}
         </nav>
-        <p className="sidebar-help">기능리스트·사용자 매뉴얼 필수<br />상담서·시험합의서·제품 정보·제품설명서 선택</p>
+        <SavedWorkspaces section="actions" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
       </aside>
       <main className="workspace-main">
         <div className="workspace-document-tab"><span className="tab-marker" />{pageTitle}<span className="workspace-tab-caption">{restoring?'시험 작업 불러오는 중…':workspace?workspace.name:workspaceName.trim()||'새 시험 작업'}</span></div>
-        <div className="workspace-page-heading"><div><p>시험 작업 / {pageTitle}</p><h1>{pageTitle}</h1></div>
+        <div className="workspace-page-heading"><div><h1>{pageTitle}</h1></div>
           <span className={`workspace-badge ${validationReady ? 'badge-success' : validating ? 'badge-pending' : ''}`} role="status">{validating && <span className="spinner" aria-hidden="true" />}{validationLabel}</span>
         </div>
       <section className="document-section">
