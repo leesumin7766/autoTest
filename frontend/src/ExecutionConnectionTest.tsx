@@ -104,7 +104,7 @@ export function ExecutionConnectionTest({ submissionId, memberId, targetUrl, ign
     }).catch(failure=>setError(failure.message)).finally(()=>setSetupLoading(false))
   }
   return <div className="execution-connection">
-    <div className="dialog-actions"><button type="button" className="quiet-button" onClick={open}>Test connection</button>
+    <div className="dialog-actions"><button type="button" className="quiet-button" onClick={open}>접속 확인</button>
       {success ? <span className="connection-success" role="status">✓ {loginRequired?'연결·로그인 성공':'연결 성공'} · HTTP {check!.result?.httpStatus} · {check!.result?.elapsedMs}ms</span> : <span role="status">{busy ? '연결 테스트 중…' : check?.status === 'COMPLETED' ? `HTTP ${check.result?.httpStatus} · 응답 확인 필요` : check?.status === 'FAILED' || error ? '연결 확인 실패 · 다시 테스트해주세요' : '연결 미확인'}</span>}
     </div>
     <dialog ref={dialog} className="dialog execution-connection-dialog" aria-labelledby="execution-connection-title">

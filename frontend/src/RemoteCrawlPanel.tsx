@@ -236,7 +236,7 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
     {view.job && view.pages.length > 0 && <CapturedMenuTreePanel key={view.job.jobId} base={base} jobId={view.job.jobId}
       memberId={memberId} busy={busy} showPage={showPage} />}
     {view.pages.length > 0 && <details><summary>수집한 화면 · 근거 보기 ({view.pages.length}개)</summary><ul className="crawl-page-list">{view.pages.map(page => <li key={page.pageIndex}>
-      <button type="button" disabled={busy} onClick={() => void showPage(page)}>{page.pageIndex + 1}. {page.title || '제목 없음'} · 화면·근거 보기</button>
+      <button type="button" className="text-button" disabled={busy} onClick={() => void showPage(page)}>{page.pageIndex + 1}. {page.title || '제목 없음'} · 화면·근거 보기</button>
       <small>{page.transition?.menuPath?.join(' → ') || '시작 화면'} · {page.screenState?.readiness === 'LOAD_TIMEOUT' ? '로딩 미완료 · 진단 캡처'
         : page.transition?.review && ['EXPECTED','NO_RESPONSE'].includes(page.transition.review.verdict) ? `Claude 검토: ${reviewLabels[page.transition.review.verdict]} — ${page.transition.review.reason}`
         : page.transition?.outcome === 'NO_STATE_CHANGE' ? '클릭 후 변화 미확인'

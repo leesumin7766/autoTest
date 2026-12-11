@@ -27,7 +27,7 @@ const {chromium}=require('../crawler-service/node_modules/playwright');
   assert.equal(await page.getByLabel('시험 대상 URL',{exact:true}).inputValue(),setup.setup?.targetUrl||'');
   assert(await page.getByRole('button',{name:'시험 실행 준비',exact:true}).isEnabled());
   if(process.argv.includes('--connection')){
-   await page.getByRole('button',{name:'Test connection',exact:true}).click();
+   await page.getByRole('button',{name:'접속 확인',exact:true}).click();
    const dialog=page.getByRole('dialog',{name:'연결 테스트',exact:true});
    await dialog.getByLabel('접속 권한이 있는 시험 환경입니다.').check();
    await dialog.getByRole('button',{name:'연결 테스트 시작',exact:true}).click();

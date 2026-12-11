@@ -60,7 +60,6 @@
 .workspace .format-note small { font-size: 11px; }
 .workspace button, .workspace .file-picker { min-height: 36px; border-radius: 4px; font: 500 13px/1.4 Inter, 'Malgun Gothic', sans-serif; }
 .workspace button { cursor: pointer; }
-.workspace button:not([class]) { border: 1px solid var(--line); background: #fff; padding: 8px 12px; color: #111827; }
 .workspace .primary-button { min-height: 36px; height: auto; min-width: 90px; padding: 9px 16px; background: #ff6c37; border: 1px solid #ff6c37; color: #fff; font-size: 14px; font-weight: 700; }
 .workspace .quiet-button, .workspace .text-button { min-height: 36px; height: auto; padding: 8px 12px; border: 1px solid var(--line); color: #374151; background: #fff; }
 .workspace .upload-one { min-height: 36px; background: #ff6c37; border-color: #ff6c37; }
@@ -107,7 +106,6 @@
 .menu-selection-toolbar strong { color: #115e59; font-size: 14px; }
 .menu-selection-toolbar span, .menu-selection-toolbar small { font-size: 12px; color: #4b5563; }
 .menu-selection-toolbar > small { flex-basis: 100%; }
-.menu-selection-toolbar button { min-height: 36px; padding: 7px 16px; }
 .menu-selection-toolbar .menu-selection-dirty { color: #9a3412; }
 .workspace .functional-menu-table tbody tr.is-included > td { background: #f0fdfa; }
 .workspace .functional-menu-table tbody tr.is-included > td:first-child { box-shadow: inset 3px 0 #0f766e; }
@@ -381,13 +379,12 @@
 /* 04 TC 생성: 메뉴트리 고르기와 파일 올리기를 한 줄로, 2단계 앞 구분선 */
 .workspace .tc-menu-pick { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 12px; }
 .workspace .tc-menu-pick > .tc-field { flex: 1 1 320px; margin: 0; }
-.workspace .tc-menu-pick .file-picker { min-height: 38px; display: inline-flex; align-items: center; }
 .workspace .tc-menu-pick .help-tip { align-self: center; }
 .workspace .tc-upload-done { align-self: center; font-size: 12px; color: #115e59; }
 .workspace .tc-review-heading { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
 .workspace .tc-review-heading h2 { display: flex; align-items: center; gap: 8px; }
 .workspace .tc-login-note { font-size: 13px; color: #374151; }
-.workspace .tc-needs-link { color: #b45309; font-weight: 600; margin-left: 8px; }
+.workspace .tc-needs-link { font-weight: 600; }
 .workspace .tc-template-version { display: block; margin-top: 12px; font-size: 12px; color: #9ca3af; }
 
 /* 04 TC 생성: 항목 사이 간격을 한 값(16px)으로. 단계 사이는 구분선, 같은 묶음 안은 8px */
@@ -401,7 +398,6 @@
 .workspace .menu-tc-panel .tc-decision-summary .tc-needs-link { margin-left: 6px; }
 .workspace .menu-tc-panel .tc-login-note { margin: 0; }
 .workspace .menu-tc-panel .tc-template-version { margin: 0; }
-.workspace .menu-tc-panel :is(select, input[type="search"]) { min-height: 38px; box-sizing: border-box; }
 .workspace .menu-tc-panel .tc-menu-pick { align-items: flex-end; }
 .workspace .menu-tc-panel .tc-menu-pick .help-tip { align-self: auto; margin-bottom: 9px; }
 .workspace .menu-tc-panel .menu-generation-settings[open] > .tc-feature-list { margin: 8px 0 0; }
@@ -412,3 +408,42 @@
 .workspace .workspace-tab-reload:disabled { opacity: .45; cursor: default; }
 /* 불러오기 실패 오류 옆 '다시 시도' */
 .workspace .retry-button { margin-left: 8px; font-weight: 600; text-decoration: underline; }
+
+/* ── 버튼 체계 ──────────────────────────────────────────────
+   모양은 네 가지로만 쓴다. 높이·모서리·글자 크기를 한 값으로 맞춘다.
+   1) 주요(primary-button): 화면에서 다음 단계로 가는 한 개 — 주황 채움
+   2) 보조(quiet-button·클래스 없는 버튼·파일 선택): 흰 바탕 + 회색 테두리
+   3) 글자(text-button): 테두리 없는 링크 모양 — 근거 열기·다시 시도·전체 보기 같은 가벼운 동작
+   4) 표·목록 안 버튼: 보조와 같은 모양, 높이만 30px
+   입력칸 높이도 버튼과 같은 36px 로 둔다 */
+.workspace { --btn-h: 36px; --btn-h-sm: 30px; --btn-radius: 6px; }
+.workspace :is(.primary-button, .quiet-button, .file-picker, :where(button:not([class]):not(.workspace-nav button))) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
+  height: var(--btn-h); min-height: var(--btn-h); padding: 0 14px; border-radius: var(--btn-radius);
+  font: 500 13px/1 Inter, 'Malgun Gothic', sans-serif; white-space: nowrap; text-decoration: none;
+  transition: background-color .12s, border-color .12s, color .12s; transform: none; }
+.workspace .primary-button.primary-button { min-width: 0; padding: 0 16px; border: 1px solid #ff6c37; background: #ff6c37; color: #fff; font-weight: 600; }
+.workspace .primary-button.primary-button:hover:not(:disabled) { border-color: #ea580c; background: #ea580c; transform: none; }
+.workspace .primary-button.primary-button:disabled { border-color: #fdba9c; background: #fdba9c; color: #fff; opacity: 1; }
+.workspace :is(.quiet-button, .file-picker, :where(button:not([class]):not(.workspace-nav button))) { border: 1px solid #d1d5db; background: #fff; color: #374151; }
+.workspace :is(.quiet-button, .file-picker, :where(button:not([class]):not(.workspace-nav button))):hover:not(:disabled) { border-color: #9ca3af; background: #f9fafb; color: #111827; }
+.workspace .file-picker.is-complete { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+.workspace .quiet-button.danger { border-color: #fca5a5; color: #b42318; }
+.workspace .quiet-button.danger:hover:not(:disabled) { border-color: #f87171; background: #fef2f2; color: #991b1b; }
+.workspace :is(.quiet-button, .file-picker, :where(button:not([class]):not(.workspace-nav button))):disabled, .workspace .file-picker:has(input:disabled) { opacity: .45; cursor: not-allowed; }
+.workspace .text-button { display: inline; height: auto; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none;
+  color: #c2410c; font: 500 13px/1.5 Inter, 'Malgun Gothic', sans-serif; text-decoration: underline; text-decoration-color: rgb(194 65 12 / 35%); text-underline-offset: 3px; }
+.workspace .text-button:hover:not(:disabled) { color: #9a3412; text-decoration-color: currentColor; }
+.workspace .text-button:disabled { color: #9ca3af; text-decoration: none; opacity: 1; }
+.workspace .retry-button { margin-left: 8px; font-weight: 600; }
+/* 표·목록 안: 같은 모양, 높이만 낮게 */
+.workspace :is(table, .crawl-usage, .tc-feature-list, .saved-workspace-list, .manual-review-candidates) :is(.quiet-button, :where(button:not([class]):not(.workspace-nav button))) { height: var(--btn-h-sm); min-height: var(--btn-h-sm); padding: 0 10px; font-size: 12px; }
+.workspace table .text-button { font-size: 12px; }
+.workspace .functional-menu-table td > .text-button { display: inline-block; margin: 4px 8px 0 0; }
+/* 입력칸 높이를 버튼과 맞춤(여러 줄 입력칸 제외) */
+.workspace main :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select) { min-height: var(--btn-h); box-sizing: border-box; }
+/* 헤더의 링크 버튼(API 관리)도 같은 보조 버튼 모양 */
+.workspace .topbar :is(.quiet-button) { height: 32px; min-height: 32px; padding: 0 12px; }
+/* 아이콘·알약 모양은 일반 버튼 높이·모서리를 따르지 않는다 */
+.workspace .workspace-tab-reload { min-height: 26px; height: 26px; border-radius: 6px; }
+.workspace .executor-status-button { border-radius: 999px; }

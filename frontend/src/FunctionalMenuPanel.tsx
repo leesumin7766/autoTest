@@ -101,11 +101,11 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
       {job.output?.completionStatus==='PARTIAL'&&<p className="functional-menu-warning">부분 초안입니다. 아래 진단의 빠진 구간을 보완해야 승인할 수 있습니다.</p>}
       {!!job.output?.issues?.length&&<details><summary>미확인 구간·검증 진단 ({job.output.issueCount || job.output.issues.length}건)</summary>
         {job.output.issues.map((issue,index)=><article key={index}><p>{issue.code} · {issue.sourceId || '생성 행'}{issue.segmentStart!==undefined&&` · 구간 내 위치 ${issue.segmentStart}`}{issue.rowIndex!==undefined&&` · ${issue.rowIndex+1}행`}</p>
-          {issue.sourceId&&<button type="button" onClick={()=>void action(()=>showEvidence(issue.sourceId!))}>입력 근거 보기</button>}
+          {issue.sourceId&&<button type="button" className="text-button" onClick={()=>void action(()=>showEvidence(issue.sourceId!))}>입력 근거 보기</button>}
           {issue.proposedRow!==undefined&&<pre>{JSON.stringify({검증필드:issue.fields,허용근거ID:issue.expectedSpanIds,생성응답:issue.proposedRow},null,2)}</pre>}</article>)}
         {job.output.diagnosticsTruncated&&<p>화면 진단은 최대 100건이며 전체 실패 건수는 위에 표시됩니다.</p>}</details>}
       {job.warnings?.filter(warning=>warning!==GENERIC_WARNING).map((warning,index)=><p className="functional-menu-warning" key={index}>{warning}</p>)}
-      {coverage&&coverage.referencedDocumentSourceCount<coverage.documentSourceCount&&<details><summary>참조하지 않은 문서 구간 {coverage.documentSourceCount-coverage.referencedDocumentSourceCount}개</summary><p>{coverage.note}</p>{coverage.unreferencedDocumentSources.map(item=><button type="button" key={item.sourceId} onClick={()=>void action(()=>showEvidence(item.sourceId))}>{item.filename || item.role} · {item.sourceId}</button>)}</details>}
+      {coverage&&coverage.referencedDocumentSourceCount<coverage.documentSourceCount&&<details><summary>참조하지 않은 문서 구간 {coverage.documentSourceCount-coverage.referencedDocumentSourceCount}개</summary><p>{coverage.note}</p>{coverage.unreferencedDocumentSources.map(item=><button type="button" className="text-button" key={item.sourceId} onClick={()=>void action(()=>showEvidence(item.sourceId))}>{item.filename || item.role} · {item.sourceId}</button>)}</details>}
       {job.webStructure&&<details><summary>수집한 웹 메뉴 구조</summary>
         {renderBranches(observedBranches(job.webStructure.nodes.map(node=>node.path)))}</details>}
       {running&&<button type="button" disabled={busy} onClick={()=>void action(async()=>apply(await request(`${base}/${job.jobId}/cancel`,{method:'POST'})))}>생성 중단</button>}

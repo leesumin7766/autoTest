@@ -84,7 +84,7 @@ const assert = require('node:assert/strict')
     executionApiAvailable=true;await page.getByRole('button',{name:'실행 정보 새로고침',exact:true}).click();
     await page.getByRole('button',{name:'시험 실행 준비',exact:true}).waitFor();
     await page.getByLabel('시험 대상 URL', { exact: true }).fill('https://example.com')
-    await page.getByRole('button', { name: 'Test connection', exact: true }).click()
+    await page.getByRole('button', { name: '접속 확인', exact: true }).click()
     const popup = page.getByRole('dialog', { name: '연결 테스트', exact: true })
     await popup.getByLabel('접속 권한이 있는 시험 환경입니다.').check()
     await popup.getByRole('button', { name: '연결 테스트 시작', exact: true }).click()
@@ -96,7 +96,7 @@ const assert = require('node:assert/strict')
     await page.getByLabel('시험 대상 URL', { exact: true }).fill('https://other.example.com')
     await page.getByText('연결 미확인', { exact: true }).waitFor()
     await page.getByLabel('시험 대상 URL', { exact: true }).fill('https://example.com')
-    await page.getByRole('button', { name: 'Test connection', exact: true }).click()
+    await page.getByRole('button', { name: '접속 확인', exact: true }).click()
     await popup.getByLabel('접속 권한이 있는 시험 환경입니다.').check()
     connectionHttp = 403
     await popup.getByRole('button', { name: '연결 테스트 시작', exact: true }).click()
