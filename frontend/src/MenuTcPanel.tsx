@@ -124,7 +124,7 @@ export function MenuTcPanel({ submissionId, memberId, active = true, onGenerated
   const pages = Math.max(1, Math.ceil(filtered.length / 25)), activePage = Math.min(page, pages - 1)
   const saveBlob = (blob: Blob, filename: string) => { const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000) }
   return <section className="menu-tc-panel" aria-label="메뉴트리 기반 TC 생성">
-    <div className="section-heading"><h2>1. TC 초안 만들기 <HelpTip>승인한 메뉴트리의 기능마다 기능구분에 맞는 시험 항목을 만듭니다(로그인 27개 · 주요·부가기능 9개 · CRUD 16개, 수집 근거가 있는 조회 화면은 화면 표시 확인 TC 추가). 해당하지 않을 수 있는 항목도 만들어 두고, 아래 2단계에서 제외할 수 있습니다. P/F/N/A 판정은 시험 실행 뒤에 합니다.</HelpTip></h2><button className="quiet-button" disabled={busy || loading} onClick={() => void action(() => load())}>새로고침</button></div>
+    <div className="section-heading"><h2>1. TC 초안 만들기 <HelpTip>승인한 메뉴트리의 기능마다 기능구분에 맞는 시험 항목을 만듭니다(로그인 27개 · 주요·부가기능 9개 · CRUD 16개, 수집 근거가 있는 조회 화면은 화면 표시 확인 TC 추가). 해당하지 않을 수 있는 항목도 만들어 두고, 아래 2단계에서 제외할 수 있습니다. P/F/N/A 판정은 시험 실행 뒤에 합니다.</HelpTip></h2></div>
     {error && <p className="global-notice error-copy" role="alert">{error}</p>}
     {loading && <p role="status"><span className="spinner" /> 승인 메뉴트리와 TC를 확인하고 있습니다…</p>}
     <div className="tc-menu-pick">

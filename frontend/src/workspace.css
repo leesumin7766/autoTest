@@ -389,3 +389,19 @@
 .workspace .tc-login-note { font-size: 13px; color: #374151; }
 .workspace .tc-needs-link { color: #b45309; font-weight: 600; margin-left: 8px; }
 .workspace .tc-template-version { display: block; margin-top: 12px; font-size: 12px; color: #9ca3af; }
+
+/* 04 TC 생성: 항목 사이 간격을 한 값(16px)으로. 단계 사이는 구분선, 같은 묶음 안은 8px */
+.workspace .menu-tc-panel { display: flex; flex-direction: column; gap: 16px; }
+.workspace .menu-tc-panel > * { margin-top: 0; margin-bottom: 0; }
+.workspace .menu-tc-panel > .section-heading { margin: 0; }
+.workspace .menu-tc-panel > .tc-review-heading { margin-top: 8px; padding-top: 24px; }
+.workspace .menu-tc-panel .tc-field { margin: 0; gap: 6px; font-size: 13px; color: #374151; }
+.workspace .menu-tc-panel :is(.tc-generate-toolbar, .tc-output-toolbar, .tc-pagination) { margin: 0; }
+.workspace .menu-tc-panel .tc-decision-summary { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.workspace .menu-tc-panel .tc-decision-summary .tc-needs-link { margin-left: 6px; }
+.workspace .menu-tc-panel .tc-login-note { margin: 0; }
+.workspace .menu-tc-panel .tc-template-version { margin: 0; }
+.workspace .menu-tc-panel :is(select, input[type="search"]) { min-height: 38px; box-sizing: border-box; }
+.workspace .menu-tc-panel .tc-menu-pick { align-items: flex-end; }
+.workspace .menu-tc-panel .tc-menu-pick .help-tip { align-self: auto; margin-bottom: 9px; }
+.workspace .menu-tc-panel .menu-generation-settings[open] > .tc-feature-list { margin: 8px 0 0; }
