@@ -445,8 +445,6 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
 
       <div className="app-shell">
       <aside className="workspace-sidebar" aria-label="작업 탐색">
-        <SavedWorkspaces section="name" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
-        <div className="sidebar-title">진행 단계</div>
         <nav className="workspace-nav" aria-label="작업 단계">
           {workflowPages.map(({ id: value, title: label, step }) =>
             <button key={value} type="button" aria-current={page === value ? 'page' : undefined} onClick={() => navigate(value)}>
@@ -454,6 +452,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
               {value === 'documents' && <span className="nav-count">{registeredCount}/6 · 필수 {requiredReadyCount}/2</span>}
             </button>)}
         </nav>
+        <SavedWorkspaces section="name" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
         <SavedWorkspaces section="actions" memberId={memberId} workspace={workspace} name={workspaceName} onNameChange={setWorkspaceName} onRename={renameWorkspace} onOpen={restoreWorkspace} onNew={startNewSet} busy={busy} />
       </aside>
       <main className="workspace-main">

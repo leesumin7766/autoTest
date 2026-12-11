@@ -351,4 +351,5 @@
 .verdict-fixed { color: #067647; }
 .verdict-not_fixed { color: #b42318; }
 .verdict-partial { color: #b54708; }
-.workspace .saved-workspace + .sidebar-title { padding-top: 16px; }
+.workspace .saved-workspace + .saved-workspace { border-top: 0; padding-top: 0; }
+.workspace .workspace-nav + .saved-workspace { margin-top: 12px; }
