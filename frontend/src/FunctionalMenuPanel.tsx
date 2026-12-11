@@ -74,7 +74,13 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
   return <section className="functional-menu-panel" aria-label="통합 메뉴트리 작성">
     <h2>1. 메뉴트리 만들기 <HelpTip>02 화면 수집 결과와 기능리스트·매뉴얼로 내 LLM에 줄 프롬프트를 만들고, LLM이 준 JSON 응답을 가져옵니다. 자료는 자동으로 외부에 보내지 않습니다. Excel에는 제품명이 1depth, 분류가 2~4depth, 기능이 5depth로 나갑니다.</HelpTip></h2>
     <p className="menu-rules"><a className="quiet-button" href="/downloads/menu-tree-common-rules.md" download>공통 작성 규칙 받기</a>
-      <HelpTip>처음 한 번 LLM에 등록해 두는 규칙입니다(버전 self-llm-v4, 예전 v1을 쓰고 있다면 교체). LLM은 근거 번호만 고르고, 원문 인용은 프로그램이 복원합니다. 화면 이미지는 보내지 않습니다.</HelpTip></p>
+      <HelpTip label="공통 작성 규칙 도움말"><strong>처음 한 번만 하면 됩니다.</strong>
+        <ol><li>이 파일(menu-tree-common-rules.md, 규칙 버전 self-llm-v4)을 받습니다.</li>
+          <li>쓰려는 LLM(ChatGPT·Claude·사내 LLM 등)의 프로젝트 지침·사용자 지정 지침·시스템 프롬프트에 내용을 붙여 넣거나 파일로 첨부합니다.</li>
+          <li>그다음부터는 제품마다 아래 <b>프롬프트 만들기</b>로 만든 프롬프트만 그 LLM에 붙여 넣고, 돌아온 JSON을 2단계의 <b>LLM JSON 응답</b>에 붙여 넣습니다.</li></ol>
+        규칙에는 응답 JSON 형식, depth 규칙(1depth 제품명 · 2~4depth 실제 웹 메뉴 · 5depth 기능), 기능을 나누는 기준(조회·등록·수정·삭제는 각각 한 행), 화면 위치를 못 찾은 기능을 남기는 방법이 들어 있습니다.
+        LLM은 근거 번호(E0001 등)만 고르고 원문 인용은 프로그램이 복원하므로, 원문을 옮겨 쓰지 않아도 됩니다. 화면 이미지는 보내지 않습니다.
+        예전 v1 규칙을 등록해 두었다면 이 파일로 바꾸세요. 버전이 다르면 LLM이 갱신을 요청합니다.</HelpTip></p>
     <div className="playwright-grid"><label>제품명<input value={product} maxLength={120} placeholder="예: 업무노트 v1.0" onChange={event=>setProduct(event.target.value)} disabled={busy||running} /></label>
       <label>사용할 화면 수집<select value={crawl || view.crawls[0]?.jobId || ''} disabled={busy||running} onChange={event=>setCrawl(event.target.value)}>
         {!view.crawls.length && <option value="">02 화면 수집을 먼저 완료하세요</option>}{view.crawls.map(item=><option key={item.jobId} value={item.jobId}>{item.targetUrl} · {new Date(item.createdAt).toLocaleString()} · {item.pageCount}개 화면</option>)}
@@ -109,8 +115,9 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
         <button type="button" disabled={busy||dirty||!external.trim()} onClick={()=>void action(async()=>{const text=external.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''); const parsed=JSON.parse(text);if(!Array.isArray(parsed.rows)||!parsed.rows.length)throw new Error('rows 배열에 기능 행이 포함된 JSON 응답을 붙여넣으세요.');const next=await request(`${base}/${job.jobId}/import`,{method:'POST',body:JSON.stringify({revision:job.revision,rows:parsed.rows,requestId:parsed.requestId})});apply(next);const count=next.job.output.rows.filter((row:Row)=>row.evidenceStatus==='UNVERIFIED').length;setNotice(count?`가져왔습니다. 근거 미확인 ${count}개는 직접 확인하세요.`:'가져왔습니다.')})}>응답 가져오기</button></details>}
       {rows.length>0&&<><div className="menu-selection-toolbar" role="group" aria-label="메뉴트리 포함 선택">
           <div><strong>포함 {includedCount}개</strong><span>전체 {rows.length}개{rows.some(row=>row.rowType==='MENU_OBSERVATION')&&` · 메뉴 구조 ${rows.filter(row=>row.rowType==='MENU_OBSERVATION').length}개`}</span></div>
-          <button type="button" className="quiet-button" disabled={busy||running||!canIncludeCount} onClick={includeAll}>전체 포함</button>
-          {placementCount>0&&<span className="menu-placement-count">메뉴 배치 필요 {placementCount}개</span>}
+          <button type="button" className="quiet-button" disabled={busy||running||!canIncludeCount} aria-describedby="menu-include-all-note" onClick={includeAll}>{canIncludeCount?`전체 포함 (+${canIncludeCount})`:'전체 포함'}</button>
+          {!canIncludeCount&&<span id="menu-include-all-note" className="menu-include-note">{placementCount?'배치 필요 행을 빼고 모두 포함됨':'모두 포함됨'}</span>}
+          {placementCount>0&&<span className="menu-placement-count">메뉴 배치 필요 {placementCount}개 · 2depth 칸에서 웹 메뉴 위치를 고르면 포함할 수 있습니다</span>}
           {dirty&&<span className="menu-selection-dirty" role="status">저장하지 않은 변경</span>}
         </div>
         {unverified.length>0&&<details open><summary>근거 미확인 {unverified.length}개 기능 · 포함 여부를 직접 판단하세요</summary>

@@ -355,3 +355,19 @@
 .verdict-partial { color: #b54708; }
 .workspace .saved-workspace + .saved-workspace { margin-top: 8px; }
 .workspace .workspace-nav + .saved-workspace { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+
+/* 03 메뉴트리: 항목 사이 간격을 한 값(16px)으로, 입력칸 제목은 늘 칸 위에 */
+.workspace .functional-menu-panel { display: flex; flex-direction: column; gap: 16px; }
+.workspace .functional-menu-panel > * { margin-top: 0; margin-bottom: 0; }
+.workspace .functional-menu-panel > h2 { display: flex; align-items: center; gap: 6px; }
+.workspace .functional-menu-panel > h2 ~ h2 { margin-top: 8px; padding-top: 20px; border-top: 1px solid var(--line); }
+.workspace .functional-menu-panel label { display: grid; gap: 6px; margin: 0; font-size: 13px; color: #374151; }
+.workspace .functional-menu-panel .playwright-grid { align-items: end; }
+.workspace .functional-menu-panel .playwright-grid :is(input, select) { width: 100%; box-sizing: border-box; min-height: 38px; }
+.workspace .functional-menu-panel > .dialog-actions { margin: 0; }
+.workspace .functional-menu-panel > .menu-job-status { margin: 0; }
+.workspace .functional-menu-panel > details > summary { padding: 2px 0; }
+.workspace .functional-menu-panel > details[open] > :not(summary) { margin-top: 10px; }
+.workspace .menu-rules { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.workspace .menu-include-note { font-size: 12px; color: #6b7280; }
+.workspace .help-tip-text ol { margin: 6px 0; padding-left: 18px; }
