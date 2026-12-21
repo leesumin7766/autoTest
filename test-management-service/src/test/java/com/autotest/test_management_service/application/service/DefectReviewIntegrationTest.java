@@ -189,7 +189,10 @@ class DefectReviewIntegrationTest {
             assertEquals("D-DOC-19",candidate.path("criterionId").asText());
             assertEquals("MANUAL",candidate.path("evidence").path("document").get(0).path("role").asText());
             assertEquals("M-1",candidate.path("evidence").path("document").get(0).path("blockId").asText());
-            assertEquals("[사용자취급설명서 M-1]",candidate.path("targets").get(0).asText());
+            // 대상 표기와 근거에 블록이 든 파일 이름이 붙는다(쪽 위치가 저장되지 않은 파일은 쪽 없이)
+            String file=candidate.path("evidence").path("document").get(0).path("filename").asText();
+            assertFalse(file.isBlank());
+            assertEquals("[사용자취급설명서 M-1 · "+file+"]",candidate.path("targets").get(0).asText());
             assertTrue(candidate.path("page").isNull());
         }finally{cleanup(submission);}
     }

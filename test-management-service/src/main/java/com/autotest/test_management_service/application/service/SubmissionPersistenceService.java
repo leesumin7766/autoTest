@@ -137,6 +137,28 @@ public class SubmissionPersistenceService {
         return document;
     }
 
+    /** Where each PDF page starts in the extracted text. Optional metadata: formats without pages store nothing. */
+    @Transactional
+    public void savePageStarts(UUID fileId, List<Integer> pageStarts) {
+        if (pageStarts == null || pageStarts.isEmpty()) {
+            return;
+        }
+        jdbcTemplate.update("INSERT INTO submission_file_pages (file_id, page_starts) VALUES (?, ?) "
+                + "ON CONFLICT (file_id) DO UPDATE SET page_starts = EXCLUDED.page_starts",
+                fileId, pageStarts.toArray(Integer[]::new));
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, List<Integer>> pageStarts(SubmissionId submissionId) {
+        java.util.Map<UUID, List<Integer>> pages = new java.util.HashMap<>();
+        jdbcTemplate.query("SELECT p.file_id, p.page_starts FROM submission_file_pages p "
+                + "JOIN submission_files f ON f.file_id = p.file_id WHERE f.submission_id = ?", rs -> {
+                    Integer[] starts = (Integer[]) rs.getArray(2).getArray();
+                    pages.put(rs.getObject(1, UUID.class), List.of(starts));
+                }, submissionId.value());
+        return pages;
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void scheduleCleanup(StoredPath storedPath) {
         cleanupOutboxRepository.schedule(storedPath);

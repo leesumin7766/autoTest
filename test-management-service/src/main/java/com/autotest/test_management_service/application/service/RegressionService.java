@@ -108,9 +108,16 @@ public class RegressionService {
                 row.set("proposal",read(rs.getString(6)));return row;},id)));
         out.set("defects",mapper.valueToTree(defects(id)));
         out.set("artifacts",mapper.valueToTree(jdbc.query(
-            "SELECT artifact_id,role,version,filename,created_at,length(extracted_text) FROM regression_artifacts WHERE submission_id=? ORDER BY role,version",(rs,n)->
+            "SELECT a.artifact_id,a.role,a.version,a.filename,a.created_at,length(a.extracted_text),a.source_file_id,f.original_filename FROM regression_artifacts a "
+            +"LEFT JOIN submission_files f ON f.file_id=a.source_file_id WHERE a.submission_id=? ORDER BY a.role,f.uploaded_at,a.version",(rs,n)->
                 mapper.createObjectNode().put("artifactId",rs.getString(1)).put("role",rs.getString(2)).put("version",rs.getInt(3))
-                    .put("filename",rs.getString(4)).put("createdAt",rs.getTimestamp(5).toInstant().toString()).put("chars",rs.getInt(6)),id)));
+                    .put("filename",rs.getString(4)).put("createdAt",rs.getTimestamp(5).toInstant().toString()).put("chars",rs.getInt(6))
+                    .put("sourceFileId",rs.getString(7)).put("sourceFilename",rs.getString(8)),id)));
+        // 패치 판을 올릴 때 고를 01 문서 파일(매뉴얼·제품설명서가 여러 파일이면 파일마다 판을 센다)
+        var sources=mapper.createArrayNode();
+        for(var document:baseFiles(id,null))sources.addObject().put("fileId",document.fileId().toString()).put("role",document.role().name())
+            .put("filename",document.originalFilename());
+        out.set("sourceFiles",sources);
         out.set("checks",mapper.valueToTree(jdbc.query(
             "SELECT c.check_id,c.artifact_id,a.role,a.version,a.filename,c.previous_label,c.status,c.error_code,c.result::text,c.created_at FROM regression_checks c JOIN regression_artifacts a ON a.artifact_id=c.artifact_id WHERE c.submission_id=? ORDER BY c.created_at DESC LIMIT 20",(rs,n)->{
                 var row=mapper.createObjectNode().put("checkId",rs.getString(1)).put("artifactId",rs.getString(2)).put("role",rs.getString(3)).put("version",rs.getInt(4))
@@ -198,10 +205,21 @@ public class RegressionService {
 
     // ------------------------------------------------------------ 2. 패치 문서 대조
 
-    public ObjectNode uploadArtifact(UUID id,long member,MultipartFile file,String role){
+    public ObjectNode uploadArtifact(UUID id,long member,MultipartFile file,String role){return uploadArtifact(id,member,file,role,null);}
+    /** sourceFileId: 이 패치 판이 고친 01 문서 파일. 그 종류 파일이 하나면 생략해도 된다. */
+    public ObjectNode uploadArtifact(UUID id,long member,MultipartFile file,String role,UUID sourceFileId){
         owner(id,member);requireConfigured();
         if(!DOC_ROLES.contains(role))throw error(HttpStatus.BAD_REQUEST,"REGRESSION_ROLE_INVALID","매뉴얼 또는 제품설명서만 올릴 수 있습니다.");
-        var previous=previous(id,role);
+        var files=baseFiles(id,role);
+        UUID source;
+        if(sourceFileId!=null){
+            if(files.stream().noneMatch(document->document.fileId().equals(sourceFileId)))
+                throw error(HttpStatus.BAD_REQUEST,"REGRESSION_SOURCE_INVALID","고른 파일이 01 자료의 "+label(role)+" 파일이 아닙니다.");
+            source=sourceFileId;
+        }else if(files.size()>1){
+            throw error(HttpStatus.BAD_REQUEST,"REGRESSION_SOURCE_REQUIRED",label(role)+" 파일이 여러 개입니다. 어느 파일의 새 판인지 골라 주세요.");
+        }else source=files.isEmpty()?null:files.getFirst().fileId();
+        var previous=previousOf(id,role,source,Integer.MAX_VALUE);
         if(previous==null)throw error(HttpStatus.CONFLICT,"REGRESSION_BASE_REQUIRED","비교할 이전 판이 없습니다. 01 자료 등록에 최초 "+label(role)+"를 먼저 올려 주세요.");
         if(Boolean.FALSE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM regression_defects WHERE submission_id=?)",Boolean.class,id)))
             throw error(HttpStatus.CONFLICT,"REGRESSION_DEFECTS_REQUIRED","결함리포트를 먼저 올리고 결함을 저장해 주세요.");
@@ -210,9 +228,10 @@ public class RegressionService {
         var upload=extract(file,MAX_DOC_CHARS);
         UUID artifact=UUID.randomUUID(),check=UUID.randomUUID();
         tx.executeWithoutResult(status->{
-            int version=jdbc.queryForObject("SELECT COALESCE(max(version),1)+1 FROM regression_artifacts WHERE submission_id=? AND role=?",Integer.class,id,role);
-            jdbc.update("INSERT INTO regression_artifacts(artifact_id,submission_id,member_id,role,version,filename,stored_path,extracted_text) VALUES(?,?,?,?,?,?,?,?)",
-                artifact,id,member,role,version,cut(upload.filename(),255),upload.storedPath().value(),upload.text());
+            int version=jdbc.queryForObject("SELECT COALESCE(max(version),1)+1 FROM regression_artifacts WHERE submission_id=? AND role=? AND source_file_id IS NOT DISTINCT FROM ?::uuid",
+                Integer.class,id,role,source);
+            jdbc.update("INSERT INTO regression_artifacts(artifact_id,submission_id,member_id,role,version,filename,stored_path,extracted_text,source_file_id) VALUES(?,?,?,?,?,?,?,?,?::uuid)",
+                artifact,id,member,role,version,cut(upload.filename(),255),upload.storedPath().value(),upload.text(),source);
             jdbc.update("INSERT INTO regression_checks(check_id,submission_id,member_id,artifact_id,previous_label,status) VALUES(?,?,?,?,?,'RUNNING')",
                 check,id,member,artifact,cut(previous.label(),300));
         });
@@ -223,13 +242,13 @@ public class RegressionService {
     /** 같은 판을 다시 대조한다(서비스 오류로 실패했을 때, 결함 대장이 바뀌었을 때). */
     public ObjectNode recheck(UUID id,long member,UUID artifact){
         owner(id,member);requireConfigured();
-        var rows=jdbc.query("SELECT role,version,filename,extracted_text FROM regression_artifacts WHERE artifact_id=? AND submission_id=?",
-            (rs,n)->new String[]{rs.getString(1),String.valueOf(rs.getInt(2)),rs.getString(3),rs.getString(4)},artifact,id);
+        var rows=jdbc.query("SELECT role,version,filename,extracted_text,source_file_id FROM regression_artifacts WHERE artifact_id=? AND submission_id=?",
+            (rs,n)->new String[]{rs.getString(1),String.valueOf(rs.getInt(2)),rs.getString(3),rs.getString(4),rs.getString(5)},artifact,id);
         if(rows.isEmpty())throw new CommonException(CommonErrorCode.RESOURCE_NOT_FOUND);
         if(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM regression_checks WHERE submission_id=? AND status='RUNNING')",Boolean.class,id)))
             throw error(HttpStatus.CONFLICT,"REGRESSION_CHECK_RUNNING","진행 중인 대조가 끝난 뒤 다시 시도해 주세요.");
         var row=rows.getFirst();
-        var previous=previousOf(id,row[0],Integer.parseInt(row[1]));
+        var previous=previousOf(id,row[0],row[4]==null?null:UUID.fromString(row[4]),Integer.parseInt(row[1]));
         UUID check=UUID.randomUUID();
         jdbc.update("INSERT INTO regression_checks(check_id,submission_id,member_id,artifact_id,previous_label,status) VALUES(?,?,?,?,?,'RUNNING')",
             check,id,member,artifact,cut(previous.label(),300));
@@ -247,15 +266,28 @@ public class RegressionService {
     }
     record Previous(String label,String text){}
     private static String label(String role){return "MANUAL".equals(role)?"매뉴얼":"제품설명서";}
-    /** 다음에 올릴 판의 이전 판: 가장 최근 패치 판, 없으면 01 문서. */
-    Previous previous(UUID id,String role){return previousOf(id,role,Integer.MAX_VALUE);}
-    Previous previousOf(UUID id,String role,int version){
-        var patched=jdbc.query("SELECT version,filename,extracted_text FROM regression_artifacts WHERE submission_id=? AND role=? AND version<? ORDER BY version DESC LIMIT 1",
-            (rs,n)->new Previous(rs.getInt(1)+"판 "+rs.getString(2),rs.getString(3)),id,role,version);
+    /** 01 자료의 읽을 수 있는 매뉴얼·제품설명서 파일(업로드 순서). role 이 null 이면 두 종류 모두 */
+    private List<com.autotest.test_management_service.domain.submission.SubmittedDocument> baseFiles(UUID id,String role){
+        return persistence.findDocumentsBySubmissionId(SubmissionId.of(id)).stream()
+            .filter(document->role==null?DOC_ROLES.contains(document.role().name()):document.role()==SubmissionType.valueOf(role))
+            .filter(document->document.status()==SubmissionStatus.PARSED&&document.extractedText()!=null&&!document.extractedText().isBlank()).toList();
+    }
+    /** 다음에 올릴 판의 이전 판: 가장 최근 패치 판, 없으면 01 문서(그 종류 파일이 하나일 때). */
+    Previous previous(UUID id,String role){
+        var files=baseFiles(id,role);
+        return previousOf(id,role,files.size()==1?files.getFirst().fileId():null,Integer.MAX_VALUE);
+    }
+    /**
+     * 같은 01 파일(source)의 이전 판: 그보다 낮은 판 중 가장 최근 것, 없으면 그 01 파일.
+     * source 가 null 이면 파일을 구분하지 않던 예전 판(그 종류의 마지막 01 파일과 비교)이다.
+     */
+    Previous previousOf(UUID id,String role,UUID source,int version){
+        var patched=jdbc.query("SELECT version,filename,extracted_text FROM regression_artifacts WHERE submission_id=? AND role=? AND source_file_id IS NOT DISTINCT FROM ?::uuid AND version<? ORDER BY version DESC LIMIT 1",
+            (rs,n)->new Previous(rs.getInt(1)+"판 "+rs.getString(2),rs.getString(3)),id,role,source,version);
         if(!patched.isEmpty())return patched.getFirst();
         Previous original=null;
-        for(var document:persistence.findDocumentsBySubmissionId(SubmissionId.of(id)))
-            if(document.role()==SubmissionType.valueOf(role)&&document.status()==SubmissionStatus.PARSED&&document.extractedText()!=null&&!document.extractedText().isBlank())
+        for(var document:baseFiles(id,role))
+            if(source==null||document.fileId().equals(source))
                 original=new Previous("1판(01 자료) "+(document.originalFilename()==null?label(role):document.originalFilename()),document.extractedText());
         return original;
     }

@@ -67,9 +67,11 @@ public class SubmissionService {
         }
 
         SubmittedDocument document;
+        List<Integer> pageStarts = List.of();
         try (InputStream parserInput = fileStoragePort.load(storedPath)) {
             ParsedContent parsedContent = prepared.parser().parse(prepared.metadata(), parserInput);
             String extractedText = parsedContent.extractedText();
+            pageStarts = parsedContent.pageStarts();
             document = document(uploadedSubmission.submissionId(), role, prepared, storedPath,
                     extractedText, SubmissionStatus.PARSED, null);
         } catch (Exception extractionFailure) {
@@ -78,6 +80,7 @@ public class SubmissionService {
                     "", SubmissionStatus.FAILED, reason);
         }
         submissionPersistenceService.saveDocument(document);
+        submissionPersistenceService.savePageStarts(document.fileId(), pageStarts);
         return submissionPersistenceService.findById(uploadedSubmission.submissionId()).orElseThrow();
     }
 
@@ -103,8 +106,11 @@ public class SubmissionService {
             String extractedText;
             SubmissionStatus status;
             String failureReason;
+            List<Integer> pageStarts = List.of();
             try (InputStream parserInput = fileStoragePort.load(storedPath)) {
-                extractedText = prepared.parser().parse(prepared.metadata(), parserInput).extractedText();
+                ParsedContent parsed = prepared.parser().parse(prepared.metadata(), parserInput);
+                extractedText = parsed.extractedText();
+                pageStarts = parsed.pageStarts();
                 status = SubmissionStatus.PARSED;
                 failureReason = null;
             } catch (Exception extractionFailure) {
@@ -112,8 +118,10 @@ public class SubmissionService {
                 status = SubmissionStatus.FAILED;
                 failureReason = safeFailureReason(extractionFailure);
             }
-            return submissionPersistenceService.saveDocument(document(
+            SubmittedDocument saved = submissionPersistenceService.saveDocument(document(
                     submissionId, role, prepared, storedPath, extractedText, status, failureReason));
+            submissionPersistenceService.savePageStarts(saved.fileId(), pageStarts);
+            return saved;
         } catch (RuntimeException persistenceFailure) {
             cleanupStoredFile(storedPath, persistenceFailure);
             throw persistenceFailure;
@@ -175,8 +183,11 @@ public class SubmissionService {
         String extractedText;
         SubmissionStatus status;
         String failureReason;
+        List<Integer> pageStarts = List.of();
         try (InputStream parserInput = fileStoragePort.load(newStoredPath)) {
-            extractedText = prepared.parser().parse(prepared.metadata(), parserInput).extractedText();
+            ParsedContent parsed = prepared.parser().parse(prepared.metadata(), parserInput);
+            extractedText = parsed.extractedText();
+            pageStarts = parsed.pageStarts();
             status = SubmissionStatus.PARSED;
             failureReason = null;
         } catch (Exception extractionFailure) {
@@ -202,6 +213,7 @@ public class SubmissionService {
             cleanupStoredFile(newStoredPath, persistenceFailure);
             throw persistenceFailure;
         }
+        submissionPersistenceService.savePageStarts(replacement.fileId(), pageStarts);
 
         return replacement;
     }
