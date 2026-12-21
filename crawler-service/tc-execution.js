@@ -1,7 +1,7 @@
 // A bounded browser session. Model output can select observed elements, never execute JS.
 const { chromium } = require('playwright');
 const { randomUUID } = require('node:crypto');
-const { login, loginRequest, scope } = require('./remote-agent/engine');
+const { login, loginRequest, scope, duplicateLoginMessage } = require('./remote-agent/engine');
 const { sessionOptions } = require('./remote-agent/session');
 const mutation = /delete|remove|destroy|reset|purchase|payment|execute|terminate|kill|save|submit|upload|create|삭제|초기화|결제|실행|종료|저장|등록|추가|업로드|적용|승인/i;
 const sessions = new Map();
@@ -126,7 +126,12 @@ async function open(input) {
         return route.continue();
       } catch { return route.abort(); }
     });
-    page.on('dialog', dialog => { s.dialogs.push({ type: dialog.type(), text: dialog.message(), dismissed: true }); void dialog.dismiss(); });
+    page.on('dialog', dialog => {
+      // A "this account is already signed in elsewhere, continue?" confirm during the saved-account login is accepted.
+      const continueLogin = dialog.type() === 'confirm' && duplicateLoginMessage(dialog.message());
+      s.dialogs.push({ type: dialog.type(), text: dialog.message(), dismissed: !continueLogin });
+      void (continueLogin ? dialog.accept() : dialog.dismiss());
+    });
     page.on('download', download => {
       const entry={ filename: download.suggestedFilename(), status: 'STARTED' };s.downloads.push(entry);
       entry.promise=(async()=>{try{
@@ -241,7 +246,7 @@ async function step(s, actions) {
   }
   s.touched = Date.now();
   await Promise.all(s.downloads.map(d=>d.promise));
-  return redact({ records, downloads: s.downloads.map(({promise,...value})=>value), dialogs: s.dialogs, blockedRequests: s.blockedRequests, needsDialogInput: s.dialogs.some(d=>d.type==='confirm'||d.type==='prompt'), observation: await observe(s) },s);
+  return redact({ records, downloads: s.downloads.map(({promise,...value})=>value), dialogs: s.dialogs, blockedRequests: s.blockedRequests, needsDialogInput: s.dialogs.some(d=>d.dismissed&&(d.type==='confirm'||d.type==='prompt')), observation: await observe(s) },s);
 }
 function register(app, auth, reserve, release, isBusy=()=>false) {
   app.get('/api/v1/tc-browser/capabilities',auth,(_req,res)=>res.json({protocolVersion:'tc-browser-v2',busy:isBusy(),browserAvailable:require('node:fs').existsSync(chromium.executablePath()),actions:['click','fill','select','goto','wait','reload','login_saved_account']}));

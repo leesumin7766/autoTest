@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { login, scope, normalizedUrl, dangerous, visible, loginRequest } = require('./engine');
+const { login, scope, normalizedUrl, dangerous, visible, loginRequest, logoutWord, duplicateLoginMessage, confirmPrompt } = require('./engine');
 const { sessionOptions, captureSession } = require('./session');
 
 const SUPPORTED = ['NONE', 'FORM_AUTO', 'BASIC_AUTH', 'SSO'];
@@ -63,7 +63,7 @@ async function probe(job, { signal, browserType = chromium, onTrace } = {}) {
   const stop = () => { void browser.close().catch(() => {}); };
   signal?.addEventListener('abort', stop, { once: true });
   const timeout = setTimeout(stop, 60000);
-  let blockedHost = null, page = null, httpStatus = 0;
+  let blockedHost = null, page = null, httpStatus = 0, loggingOut = false;
   const authStatus = [];
   const finalState = async () => {
     if (!page || page.isClosed()) return {};
@@ -91,6 +91,8 @@ async function probe(job, { signal, browserType = chromium, onTrace } = {}) {
         log.blocked(url.href, request.method(), navigation ? 'OTHER_SITE_PAGE' : 'OTHER_SITE_REQUEST');
         return route.abort('blockedbyclient');
       }
+      // Only the closing logout (signOut) may call a logout address; everything else stays read-only.
+      if (loggingOut && policy.origins.has(url.origin) && logoutWord.test(url.pathname + ' ' + url.search)) return route.continue();
       if (dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !authPost)) {
         log.blocked(url.href, request.method(), 'WRITE_REQUEST');
         return route.abort();
@@ -104,7 +106,10 @@ async function probe(job, { signal, browserType = chromium, onTrace } = {}) {
       try { if (!blockedHost && request.isNavigationRequest() && request.frame() === page.mainFrame() && !policy.origins.has(new URL(request.url()).origin)) blockedHost = new URL(request.url()).host; } catch {}
     });
     page.setDefaultTimeout(10000);
-    page.on('dialog', dialog => { void dialog.dismiss().catch(() => {}); });
+    page.on('dialog', dialog => {
+      const accept = dialog.type() === 'confirm' && (duplicateLoginMessage(dialog.message()) || (loggingOut && logoutWord.test(dialog.message())));
+      void (accept ? dialog.accept() : dialog.dismiss()).catch(() => {});
+    });
     context.on('page', popup => { if (popup !== page) void popup.close().catch(() => {}); });
     page.on('response', response => {
       const request = response.request();
@@ -141,7 +146,15 @@ async function probe(job, { signal, browserType = chromium, onTrace } = {}) {
     if (!connection && job.loginMethod !== 'NONE' && state.password)
       throw new Error(job.loginMethod === 'SSO' ? 'SESSION_EXPIRED' : 'LOGIN_FAILED');
     normalizedUrl(page.url()); // Validate without returning tokens or query parameters to the caller.
-    return { httpStatus, elapsedMs: Date.now() - started, loginVerified: !connection, finalUrl: plain(page.url()), trace: log.snapshot() };
+    const finalUrl = plain(page.url());
+    // Leave no live session behind: many products refuse or question a second login of the same account,
+    // and the crawl or test run that follows logs in again.
+    if (!connection && job.loginMethod === 'FORM_AUTO') {
+      loggingOut = true;
+      const signedOut = await signOut(page, options).catch(() => false);
+      await log.step('로그아웃', signedOut ? '확인을 마치고 로그아웃했습니다' : '로그아웃 버튼을 찾지 못해 로그인 상태로 닫았습니다(다음 로그인의 중복 로그인 확인은 계속 진행합니다)');
+    }
+    return { httpStatus, elapsedMs: Date.now() - started, loginVerified: !connection, finalUrl, trace: log.snapshot() };
   } catch (error) {
     if (signal?.aborted) throw new Error('CRAWL_LEASE_LOST');
     if (!log.trace.steps.some(step => step.label === '실패 시점 화면' || step.label.endsWith('결과 화면') || step.label === '로그인 후 화면')) {
@@ -157,6 +170,21 @@ async function probe(job, { signal, browserType = chromium, onTrace } = {}) {
     mapped.trace = log.snapshot();
     throw mapped;
   } finally { clearTimeout(timeout); signal?.removeEventListener('abort', stop); await browser.close().catch(() => {}); }
+}
+/** Clicks the product's own logout control and reports whether the login form came back (or the control disappeared). */
+async function signOut(page, options) {
+  const control = await visible(page.locator('a,button,[role="button"],[role="menuitem"],input[type="button"],input[type="submit"]').filter({ hasText: logoutWord }))
+    || await visible(page.locator('a[href*="logout" i],a[href*="signout" i],a[href*="logoff" i],[onclick*="logout" i],[title*="로그아웃"],[aria-label*="로그아웃"]'));
+  if (!control) return false;
+  await control.click({ timeout: 5000 });
+  for (let attempt = 0; attempt < 12; attempt++) {
+    await page.waitForTimeout(250);
+    await confirmPrompt(page, logoutWord);
+    if (await visible(page.locator(options.passwordSelector || 'input[type="password"]'))) return true;
+  }
+  await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+  return Boolean(await visible(page.locator(options.passwordSelector || 'input[type="password"]')))
+    || !await visible(page.locator('a,button').filter({ hasText: logoutWord }));
 }
 function mapError(error, connection, job, blockedHost, log) {
   if (error.blockedHost) return error;

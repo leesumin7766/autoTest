@@ -61,6 +61,48 @@ async function visible(locator) {
   return null;
 }
 function failure(code) { return new Error(code); }
+// "이미 해당 아이디로 로그인되어 있습니다. 무시하고 로그인 하시겠습니까?" and the like: the product found another live
+// session of the same account (often the one the login check just opened). Continuing is what a tester would do.
+const duplicateLogin = /(?:이미|중복|다른\s*(?:곳|장소|기기|브라우저|PC|컴퓨터|사용자|IP)).{0,40}(?:로그인|접속|사용\s*중)|(?:로그인|접속)\s*(?:되어|중인|중)\s*(?:있|입니다|세션)|already\s+(?:logged|signed)\s+in|(?:another|other|existing|active)\s+session|concurrent\s+(?:login|session)|duplicate\s+(?:login|session)/i;
+function duplicateLoginMessage(text) { return duplicateLogin.test(String(text || '').replace(/\s+/g, ' ')); }
+/**
+ * Presses the confirm button of a visible in-page prompt (SweetAlert, Bootstrap modal, role=dialog, <dialog open>)
+ * whose text matches `pattern`. Native confirm() boxes are handled by each page's dialog listener instead.
+ */
+async function confirmPrompt(page, pattern) {
+  for (const frame of page.frames()) {
+    const pressed = await frame.evaluate(source => {
+      const pattern = new RegExp(source, 'i');
+      const shown = el => { const box = el.getBoundingClientRect(); const style = getComputedStyle(el);
+        return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'; };
+      const layers = [...document.querySelectorAll('.swal2-popup,.swal-modal,[role="alertdialog"],[role="dialog"],dialog[open],.modal.show,.modal.in,.ui-dialog,.layer_popup,.layerPopup,.popup')].filter(shown);
+      for (const layer of layers) {
+        if (!pattern.test((layer.innerText || '').replace(/\s+/g, ' '))) continue;
+        const buttons = [...layer.querySelectorAll('button,a,input[type="button"],input[type="submit"]')].filter(shown);
+        const label = el => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
+        const no = /취소|아니|닫기|cancel|close|^no$/i;
+        const button = layer.querySelector('.swal2-confirm,.swal-button--confirm')
+          || buttons.find(el => !no.test(label(el)) && /확인|예|네|로그인|계속|무시|진행|접속|^ok$|yes|continue|proceed|log\s?in|sign\s?in/i.test(label(el)))
+          || (buttons.filter(el => !no.test(label(el))).length === 1 ? buttons.find(el => !no.test(label(el))) : null);
+        if (button && shown(button)) { button.click(); return true; }
+      }
+      return false;
+    }, pattern.source).catch(() => false);
+    if (pressed) return true;
+  }
+  return false;
+}
+/** While a login waits for its result, keeps pressing "continue" on a duplicate-session prompt (at most twice). */
+function watchDuplicateLogin(page, onAction) {
+  let stopped = false, pressed = 0;
+  const loop = (async () => {
+    while (!stopped && pressed < 2 && !page.isClosed()) {
+      if (await confirmPrompt(page, duplicateLogin)) { pressed++; onAction('DUPLICATE_SESSION_CONFIRMED'); }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  })();
+  return async () => { stopped = true; await loop.catch(() => {}); };
+}
 const authPath = /\/(auth|oauth2?|login|signin|sign-in|sign_in|signon|sso|authenticate|authentication|sessions?|token)(\/|$)/i;
 /**
  * A write request allowed while logging in: login form actions, auth-looking paths (SPA logins post JSON to
@@ -131,6 +173,8 @@ async function login(page, job, authPosts, beforeCredentials, onAction = () => {
   const submit = await visible(options.submitSelector ? page.locator(options.submitSelector)
     : page.getByRole('button', { name: /로그인|log\s?in|sign\s?in|접속/i }));
   onAction('SUBMIT_ATTEMPTED');
+  // Started before the click: the product may ask about another live session of this account right after submit.
+  const stopWatching = watchDuplicateLogin(page, onAction);
   if (submit) await submit.click(); else await password.press('Enter');
   onAction('SUBMITTED');
   try {
@@ -152,8 +196,9 @@ async function login(page, job, authPosts, beforeCredentials, onAction = () => {
     }
     if (await visible(page.locator(options.passwordSelector || 'input[type="password"]'))) throw failure('LOGIN_FAILED');
   } catch (error) { throw failure(error.message === 'LOGIN_NOT_CONFIRMED' ? 'LOGIN_NOT_CONFIRMED' : 'LOGIN_FAILED'); }
+  finally { await stopWatching(); }
   onAction('AUTHENTICATED');
 }
 
 async function crawl(job, dependencies) { return require('./walker').crawl(job, dependencies); }
-module.exports = { crawl, scope, site, normalizedUrl, glob, login, visible, signedOut, dangerous, logoutWord, loginRequest, selectorProblem };
+module.exports = { crawl, scope, site, normalizedUrl, glob, login, visible, signedOut, dangerous, logoutWord, loginRequest, selectorProblem, duplicateLoginMessage, confirmPrompt };
