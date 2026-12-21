@@ -41,7 +41,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
   const recheckLater = [], sources = new Map();
   // Anomalies for review; pages of anomalies wait (held) so the review can be stored with them.
   const anomalies = [], held = [], reviews = [];
-  let reviewDone = false, reviewUsage = null, reviewError = null;
+  let reviewDone = false, reviewUsage = null, reviewError = null, unreviewed = 0;
   const authPosts = new Set([new URL(options.loginUrl || job.targetUrl).pathname]);
   // After logging in, collection starts at the page the product shows signed-in users (for example /dashboard),
   // not at the public entry link used to reach the product.
@@ -56,6 +56,8 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
     return { pageCount: count, stopReason, incompleteCount: incomplete, unresolvedCount: pendingPrior.size, navigationFailureCount: failed,
       noChangeCount: noChange, uniqueScreenCount: uniqueScreens.size, skipped:remaining, collectionLanguage,
       reviews: reviews.slice(0, 50), ...(reviewUsage ? { reviewUsage } : {}), ...(reviewError ? { reviewError } : {}),
+      // Sent for review (or waiting for it) without an LLM answer: shown as "LLM 미검증". Not reviewed when time ran out.
+      ...((reviewDone ? unreviewed : anomalies.length) ? { unreviewedCount: reviewDone ? unreviewed : anomalies.length } : {}),
       coverageStatus: failed || incomplete || noChange || pendingPrior.size || stopReason !== 'DONE' ? 'INCOMPLETE' : 'COMPLETE' };
   };
   const used = () => count + held.length;
@@ -209,12 +211,13 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
     // One review per run. Claude answers per item; the crawler only executes the fixed instructions.
     const review = async () => {
       reviewDone = true;
-      await onProgress(redact({ stage: 'LOADING', current: `스스로 판단하지 못한 ${anomalies.length}건을 Claude가 검토 중`, remaining: queue.length }));
+      await onProgress(redact({ stage: 'LOADING', current: `스스로 판단하지 못한 ${anomalies.length}건을 LLM이 검토 중`, remaining: queue.length }));
       let answer = null;
       try { answer = await onReview({ product: new URL(job.targetUrl).origin, items: anomalies.map(anomaly => ({ id: anomaly.id, ...anomaly.payload })) }); }
       catch (error) { if (error.status === 409 || error.message === 'CRAWL_LEASE_LOST') throw error; reviewError = 'REVIEW_UNAVAILABLE'; }
       if (answer?.error) reviewError = String(answer.error).replace(/[^A-Z0-9_]/g, '').slice(0, 60) || 'REVIEW_UNAVAILABLE';
       if (answer?.usage) reviewUsage = answer.usage;
+      if (reviewError) unreviewed = anomalies.length;
       const byId = new Map((Array.isArray(answer?.verdicts) ? answer.verdicts : []).map(verdict => [verdict.id, verdict]));
       for (const anomaly of anomalies) {
         const verdict = byId.get(anomaly.id);

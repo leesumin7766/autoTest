@@ -14,12 +14,22 @@ The crawler executes only these instructions, never free text, and accepts EXPEC
 (walker.js). Unknown ids are dropped; missing ones become UNKNOWN. The model tier is the 'crawl-review' use in
 llm_models.py.
 Logs never contain screen text, prompts or responses.
+
+Local model readiness: a local (Ollama) model is used only when it is already loaded in memory. Loading it takes
+minutes on a CPU PC, far longer than the crawler can wait, so a review against an unloaded model is refused at once
+with REVIEW_MODEL_* and the crawler keeps those items as "LLM 미검증". readiness() tells the screen before a crawl,
+and warmup() loads the model in the background when the user asks for it.
 """
 import base64
 import json
 import logging
+import os
+import threading
+import time
 
 import claude_client as cc
+import llm_models
+import llm_providers
 
 log = logging.getLogger(__name__)
 
@@ -144,8 +154,125 @@ def verdicts(request, data):
                                         'waitSeconds': 0, 'fromOtherScreen': False} for item in request['items']]
 
 
+CLAUDE_WAIT_SECONDS = 170
+# The crawler waits this long for a local answer. CPU inference of up to MAX_IMAGES screenshots is slow; keep it
+# under LLM_OLLAMA_TIMEOUT_SECONDS (900) so the service answers before the crawler gives up.
+LOCAL_WAIT_DEFAULT = 600
+NOT_READY_CODES = {'NOT_LOADED': 'REVIEW_MODEL_NOT_LOADED', 'LOADING': 'REVIEW_MODEL_LOADING',
+                   'NOT_INSTALLED': 'REVIEW_MODEL_NOT_INSTALLED', 'UNREACHABLE': 'REVIEW_MODEL_UNREACHABLE'}
+
+
+class ReviewNotReady(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+_warmup = {'model': None, 'thread': None, 'startedAt': 0.0, 'error': None}
+_warmup_lock = threading.Lock()
+
+
+def _local_wait():
+    try:
+        value = int(os.getenv('CRAWL_REVIEW_LOCAL_WAIT_SECONDS') or LOCAL_WAIT_DEFAULT)
+    except ValueError:
+        value = LOCAL_WAIT_DEFAULT
+    return max(60, min(870, value))
+
+
+def _ollama_names(model, path):
+    import httpx
+    with httpx.Client(timeout=httpx.Timeout(5, connect=3), trust_env=False) as client:
+        response = client.get(llm_providers._ollama_url(model) + path)
+    response.raise_for_status()
+    names = set()
+    for entry in response.json().get('models') or []:
+        names.update(str(entry.get(key) or '') for key in ('name', 'model'))
+    return names
+
+
+def _known(model, names):
+    return model.id in names or (':' not in model.id and model.id + ':latest' in names)
+
+
+def readiness():
+    """Whether the crawl-review model can answer now. Never loads a model.
+
+    state: READY · LOADING (warmup running) · NOT_LOADED (installed, not in memory) · NOT_INSTALLED · UNREACHABLE
+    for a local model; PAID_API · NOT_CONFIGURED · MOCK for Anthropic. skipCode is the error a review gets now.
+    """
+    model = llm_models.for_use(USE)
+    info = {'use': USE, 'provider': model.provider, 'model': model.id, 'paid': model.paid, 'vision': bool(model.vision)}
+    if model.provider != 'ollama':
+        mode = cc._mode_raw()
+        if mode == 'mock':
+            state = 'MOCK'
+        elif not os.getenv('ANTHROPIC_API_KEY'):
+            state = 'NOT_CONFIGURED'
+        else:
+            state = 'PAID_API'
+        return {**info, 'state': state, 'ready': state == 'PAID_API', 'waitSeconds': CLAUDE_WAIT_SECONDS,
+                **({'skipCode': 'CLAUDE_NOT_CONFIGURED'} if state == 'NOT_CONFIGURED' else {})}
+    with _warmup_lock:
+        warming = _warmup['model'] == model.id and _warmup['thread'] is not None and _warmup['thread'].is_alive()
+        started, last_error = _warmup['startedAt'], (_warmup['error'] if _warmup['model'] == model.id else None)
+    try:
+        loaded = _known(model, _ollama_names(model, '/api/ps'))
+        installed = loaded or _known(model, _ollama_names(model, '/api/tags'))
+    except Exception:  # noqa: BLE001 - any failure means the screen shows "Ollama 연결 안 됨"
+        state = 'UNREACHABLE'
+    else:
+        state = 'READY' if loaded else 'LOADING' if warming else 'NOT_LOADED' if installed else 'NOT_INSTALLED'
+    result = {**info, 'state': state, 'ready': state == 'READY', 'waitSeconds': _local_wait()}
+    if state in NOT_READY_CODES:
+        result['skipCode'] = NOT_READY_CODES[state]
+    if state == 'LOADING':
+        result['loadingSeconds'] = int(time.monotonic() - started)
+    if last_error and state != 'READY':
+        result['lastError'] = last_error
+    return result
+
+
+def _load(model):
+    import httpx
+    body = {'model': model.id, 'prompt': '', 'keep_alive': os.getenv('LLM_OLLAMA_KEEP_ALIVE') or '10m',
+            'options': {'num_ctx': model.context_tokens}}  # the same num_ctx as every call, or Ollama loads it again
+    error = None
+    try:
+        with httpx.Client(timeout=httpx.Timeout(3600, connect=5), trust_env=False) as client:
+            response = client.post(llm_providers._ollama_url(model) + '/api/generate', json=body)
+        if response.status_code == 404:
+            error = 'REVIEW_MODEL_NOT_INSTALLED'
+        elif response.status_code >= 400:
+            error = f'REVIEW_MODEL_LOAD_HTTP_{response.status_code}'
+    except httpx.TimeoutException:
+        error = 'REVIEW_MODEL_LOAD_TIMEOUT'
+    except Exception:  # noqa: BLE001
+        error = 'REVIEW_MODEL_UNREACHABLE'
+    with _warmup_lock:
+        _warmup['error'] = error
+    log.info('crawl review model load model=%s result=%s', model.id, error or 'ok')
+
+
+def warmup():
+    """Load the local crawl-review model in the background (once at a time). Anthropic models need nothing."""
+    model = llm_models.for_use(USE)
+    if model.provider == 'ollama':
+        with _warmup_lock:
+            running = _warmup['thread'] is not None and _warmup['thread'].is_alive()
+            if not running:
+                thread = threading.Thread(target=_load, args=(model,), name='crawl-review-warmup', daemon=True)
+                _warmup.update(model=model.id, thread=thread, startedAt=time.monotonic(), error=None)
+                thread.start()
+    return readiness()
+
+
 def review(body):
     request = clean(body)
+    if llm_models.for_use(USE).provider == 'ollama':
+        state = readiness()
+        if not state['ready']:
+            raise ReviewNotReady(state.get('skipCode') or 'REVIEW_MODEL_NOT_LOADED')
     result = cc.structured_call([SYSTEM], content(request), SCHEMA, effort=EFFORT, max_tokens=MAX_TOKENS, use=USE)
     log.info('crawl review items=%d images=%d', len(request['items']), sum(1 for item in request['items'] if item['image']))
     return {'verdicts': verdicts(request, result['data']), 'model': result['model'], 'usage': result['usage'],

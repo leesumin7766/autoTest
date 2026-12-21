@@ -492,8 +492,28 @@ def crawl_review_call(body: dict):
         return crawl_review.review(body)
     except crawl_review.ReviewInputError as error:
         raise HTTPException(422, str(error))
+    except crawl_review.ReviewNotReady as error:
+        raise HTTPException(409, error.code)
     except cc.ClaudeError as error:
         raise HTTPException(503, error.code)
+
+
+@app.get('/crawl-reviews/readiness', dependencies=[Depends(internal)])
+def crawl_review_readiness():
+    """수집 전 화면 안내: 검토 모델이 지금 답할 수 있는가(로컬 모델은 메모리에 올라가 있어야 한다)."""
+    try:
+        return crawl_review.readiness()
+    except ValueError:
+        raise HTTPException(503, 'LLM_NOT_CONFIGURED') from None
+
+
+@app.post('/crawl-reviews/warmup', dependencies=[Depends(internal)])
+def crawl_review_warmup():
+    """사용자가 요청하면 로컬 검토 모델을 뒤에서 메모리에 올린다. 진행은 readiness 로 본다."""
+    try:
+        return crawl_review.warmup()
+    except ValueError:
+        raise HTTPException(503, 'LLM_NOT_CONFIGURED') from None
 
 
 @app.post('/tc-plans', dependencies=[Depends(internal)])

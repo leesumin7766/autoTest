@@ -478,6 +478,9 @@ public class RemoteCrawlService {
         if(usage.isObject()){var clean=out.putObject("reviewUsage");for(String field:List.of("input","cacheRead","cacheWrite","output"))clean.put(field,Math.max(0,Math.min(10_000_000,usage.path(field).asInt())));}
         String failure=result.path("reviewError").asText("");
         if(failure.matches("[A-Z][A-Z0-9_]{2,59}"))out.put("reviewError",failure);
+        // Items the crawler sent for review but got no LLM answer for: kept as "LLM 미검증".
+        int unreviewed=result.path("unreviewedCount").asInt(0);
+        if(unreviewed>0)out.put("unreviewedCount",Math.min(20,unreviewed));
         return out.isEmpty()?null:out;
     }
     /** review: 이상 항목을 받아 Claude 검토를 뒤에서 시작한다. review-result: 끝났으면 판정을 돌려준다. */
@@ -489,10 +492,16 @@ public class RemoteCrawlService {
             var items=body.path("items");
             if(!items.isArray()||items.isEmpty()||items.size()>20) throw error(HttpStatus.BAD_REQUEST,"CRAWL_EVENT_INVALID","검토 항목이 올바르지 않습니다.");
             if(!reviewConfigured()) return mapper.createObjectNode().put("reviewing",false).put("error","REVIEW_NOT_CONFIGURED");
+            // A local model that is not in memory would take minutes to load: skip at once and keep the items as "LLM 미검증".
+            JsonNode ready=reviewService("GET","/crawl-reviews/readiness");
+            String skip=ready==null?"":ready.path("skipCode").asText("");
+            if(ready!=null&&!ready.path("ready").asBoolean(true)&&skip.matches("[A-Z][A-Z0-9_]{2,59}"))
+                return mapper.createObjectNode().put("reviewing",false).put("error",skip);
+            int wait=ready==null?DEFAULT_REVIEW_WAIT:Math.max(60,Math.min(870,ready.path("waitSeconds").asInt(DEFAULT_REVIEW_WAIT)));
             var payload=mapper.createObjectNode().put("product",limit(body.path("product").asText(""),200));
             payload.set("items",items);
-            reviews.put(job,CompletableFuture.supplyAsync(()->callReview(payload),reviewer));
-            return mapper.createObjectNode().put("reviewing",true);
+            reviews.put(job,CompletableFuture.supplyAsync(()->callReview(payload,wait),reviewer));
+            return mapper.createObjectNode().put("reviewing",true).put("waitSeconds",wait+10);
         }
         var pending=reviews.get(job);
         if(pending==null) return mapper.createObjectNode().put("done",true).put("error","REVIEW_NOT_FOUND");
@@ -504,11 +513,41 @@ public class RemoteCrawlService {
         try{URI uri=URI.create(reviewEndpoint);return !reviewToken.isBlank()&&"http".equals(uri.getScheme())&&Set.of("manual-review-service","localhost","127.0.0.1").contains(uri.getHost());}
         catch(Exception invalid){return false;}
     }
-    private ObjectNode callReview(ObjectNode payload){
+    static final int DEFAULT_REVIEW_WAIT=170;
+    /** 수집 전 화면 안내: 검토 모델이 지금 답할 수 있는가. 검토 서비스가 답하지 않으면 UNREACHABLE. */
+    public ObjectNode reviewReadiness(UUID submission,long member){
+        owner(submission,member);
+        return readinessView(reviewConfigured()?reviewService("GET","/crawl-reviews/readiness"):null);
+    }
+    /** 사용자가 누르면 로컬 검토 모델을 뒤에서 메모리에 올린다. 진행은 reviewReadiness 로 본다. */
+    public ObjectNode warmReviewModel(UUID submission,long member){
+        owner(submission,member);
+        return readinessView(reviewConfigured()?reviewService("POST","/crawl-reviews/warmup"):null);
+    }
+    private ObjectNode readinessView(JsonNode answer){
+        var out=mapper.createObjectNode();
+        if(answer==null||!answer.path("state").isTextual())
+            return out.put("state","SERVICE_UNREACHABLE").put("ready",false).put("skipCode","REVIEW_UNAVAILABLE");
+        for(String field:List.of("provider","model","state","skipCode","lastError"))
+            if(answer.path(field).isTextual())out.put(field,limit(answer.path(field).asText(),80));
+        out.put("ready",answer.path("ready").asBoolean(false)).put("paid",answer.path("paid").asBoolean(true))
+            .put("vision",answer.path("vision").asBoolean(false)).put("waitSeconds",answer.path("waitSeconds").asInt(DEFAULT_REVIEW_WAIT));
+        if(answer.has("loadingSeconds"))out.put("loadingSeconds",Math.max(0,answer.path("loadingSeconds").asInt()));
+        return out;
+    }
+    private JsonNode reviewService(String method,String path){
+        try{
+            var request=HttpRequest.newBuilder(URI.create(reviewEndpoint+path)).header("X-Internal-Token",reviewToken).timeout(Duration.ofSeconds(8));
+            var response=http.send(("POST".equals(method)?request.POST(HttpRequest.BodyPublishers.noBody()):request.GET()).build(),HttpResponse.BodyHandlers.ofString());
+            return response.statusCode()==200?mapper.readTree(response.body()):null;
+        }catch(InterruptedException interrupted){Thread.currentThread().interrupt();return null;}
+        catch(Exception failure){return null;}
+    }
+    private ObjectNode callReview(ObjectNode payload,int waitSeconds){
         var out=mapper.createObjectNode().put("done",true);
         try{
             var response=http.send(HttpRequest.newBuilder(URI.create(reviewEndpoint+"/crawl-reviews")).header("X-Internal-Token",reviewToken)
-                .header("Content-Type","application/json").timeout(Duration.ofSeconds(170)).POST(HttpRequest.BodyPublishers.ofString(json(payload))).build(),
+                .header("Content-Type","application/json").timeout(Duration.ofSeconds(waitSeconds)).POST(HttpRequest.BodyPublishers.ofString(json(payload))).build(),
                 HttpResponse.BodyHandlers.ofString());
             JsonNode answer=mapper.readTree(response.body());
             if(response.statusCode()!=200){

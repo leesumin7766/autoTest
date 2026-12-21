@@ -104,3 +104,12 @@ test('Claude calling a dead menu "expected" is not accepted without proof: it st
   assert.equal(result.noChangeCount, 1); assert.equal(result.coverageStatus, 'INCOMPLETE');
   assert.equal(pages.find(page => last(page) === '고장 메뉴').transition.review.verdict, 'UNKNOWN');
 });
+
+test('the review model is not ready: the crawl goes on and the dead menu is saved as LLM 미검증', { timeout: 120000 }, async () => {
+  const { result, pages, asked } = await run(() => ({ error: 'REVIEW_MODEL_NOT_LOADED' }));
+  assert.equal(asked.length, 1);
+  assert.equal(result.reviewError, 'REVIEW_MODEL_NOT_LOADED');
+  assert.equal(result.unreviewedCount, 1, 'the one item sent for review stays unreviewed');
+  assert.ok(pages.some(page => last(page) === '고장 메뉴' && !page.transition.review), 'its capture is still saved, without a verdict');
+  assert.equal(last(pages.at(-1)), '로그아웃', 'collection continued to the end');
+});

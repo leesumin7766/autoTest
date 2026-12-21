@@ -29,10 +29,12 @@ async function runJob(config, job, dependencies = {}) {
       try { await event({ event: 'heartbeat', trace }); }
       catch (error) { if (error.status === 409) throw error; }
     }, onReview: check ? null : async payload => {
-      // The server asks Claude in the background; poll briefly. Any failure just means "no review" for this run.
+      // The server asks the review LLM in the background; poll briefly. Any failure just means "no review" for this run.
+      // A local model answers slower than Claude: the server says how long to wait (an older server says nothing: 180 s).
       const started = await event({ event: 'review', ...payload });
       if (!started?.reviewing) return { error: started?.error || 'REVIEW_UNAVAILABLE' };
-      for (const until = Date.now() + 180000; Date.now() < until;) {
+      const waitMs = Math.max(60, Math.min(900, Number(started.waitSeconds) || 180)) * 1000;
+      for (const until = Date.now() + waitMs; Date.now() < until;) {
         if (controller.signal.aborted) throw new Error('CRAWL_LEASE_LOST');
         await new Promise(resolve => setTimeout(resolve, 3000));
         const answer = await event({ event: 'review-result' });

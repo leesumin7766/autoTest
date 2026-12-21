@@ -45,6 +45,52 @@ class CrawlReviewTest(unittest.TestCase):
         self.assertEqual(result['promptVersion'], cr.PROMPT_VERSION)
         self.assertEqual(result['model'], 'claude-haiku-5-5', '02 uses the crawl-review tier (Haiku by default)')
 
+    def test_local_model_readiness_states(self):
+        gemma = {'LLM_USE_CRAWL_REVIEW': 'gemma4:26b-a4b-it-qat'}
+        cases = [({'gemma4:26b-a4b-it-qat'}, set(), 'READY', None),
+                 (set(), {'gemma4:26b-a4b-it-qat'}, 'NOT_LOADED', 'REVIEW_MODEL_NOT_LOADED'),
+                 (set(), {'qwen3:4b'}, 'NOT_INSTALLED', 'REVIEW_MODEL_NOT_INSTALLED')]
+        for loaded, installed, state, code in cases:
+            with mock.patch.dict('os.environ', gemma), \
+                    mock.patch.object(cr, '_ollama_names', side_effect=lambda model, path: loaded if path == '/api/ps' else installed):
+                result = cr.readiness()
+            self.assertEqual((result['state'], result['ready'], result.get('skipCode')), (state, state == 'READY', code))
+            self.assertEqual((result['provider'], result['paid'], result['waitSeconds']), ('ollama', False, cr.LOCAL_WAIT_DEFAULT))
+        with mock.patch.dict('os.environ', gemma), mock.patch.object(cr, '_ollama_names', side_effect=OSError):
+            self.assertEqual(cr.readiness()['skipCode'], 'REVIEW_MODEL_UNREACHABLE')
+
+    def test_unloaded_local_model_is_skipped_without_calling_it(self):
+        """Loading takes minutes: a review must not start the load and time out, it is refused at once."""
+        with mock.patch.dict('os.environ', {'LLM_USE_CRAWL_REVIEW': 'gemma4:26b-a4b-it-qat'}), \
+                mock.patch.object(cr, '_ollama_names', return_value=set()), \
+                mock.patch.object(cr.cc, 'structured_call') as call:
+            with self.assertRaises(cr.ReviewNotReady) as raised:
+                cr.review({'product': 'p', 'items': [item()]})
+        self.assertEqual(raised.exception.code, 'REVIEW_MODEL_NOT_INSTALLED')
+        call.assert_not_called()
+
+    def test_claude_readiness_needs_a_key_in_real_mode(self):
+        with mock.patch.dict('os.environ', {'LLM_USE_CRAWL_REVIEW': 'haiku', 'MANUAL_REVIEW_CLAUDE_MODE': 'real', 'ANTHROPIC_API_KEY': ''}):
+            self.assertEqual((cr.readiness()['state'], cr.readiness()['skipCode']), ('NOT_CONFIGURED', 'CLAUDE_NOT_CONFIGURED'))
+        with mock.patch.dict('os.environ', {'LLM_USE_CRAWL_REVIEW': 'haiku', 'MANUAL_REVIEW_CLAUDE_MODE': 'real', 'ANTHROPIC_API_KEY': 'k'}):
+            self.assertEqual((cr.readiness()['state'], cr.readiness()['ready'], cr.readiness()['waitSeconds']), ('PAID_API', True, 170))
+
+    def test_warmup_loads_once_with_the_call_context(self):
+        bodies = []
+        release = cr.threading.Event()
+
+        def load(model):
+            bodies.append(model.id)
+            release.wait(2)
+        with mock.patch.dict('os.environ', {'LLM_USE_CRAWL_REVIEW': 'gemma4:26b-a4b-it-qat'}), \
+                mock.patch.object(cr, '_ollama_names', side_effect=lambda model, path: set() if path == '/api/ps' else {'gemma4:26b-a4b-it-qat'}), \
+                mock.patch.object(cr, '_load', side_effect=load):
+            first, second = cr.warmup(), cr.warmup()
+            release.set()
+            cr._warmup['thread'].join(3)
+        self.assertEqual((first['state'], second['state']), ('LOADING', 'LOADING'))
+        self.assertEqual(bodies, ['gemma4:26b-a4b-it-qat'], 'a second click must not start another load')
+
     def test_defect_is_not_a_crawl_verdict(self):
         self.assertNotIn('DEFECT', cr.VERDICTS)
         self.assertNotIn('DEFECT', cr.SCHEMA['properties']['verdicts']['items']['properties']['verdict']['enum'])
