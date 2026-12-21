@@ -150,7 +150,7 @@ def verdicts(request, data):
         answers[raw.get('id')] = {'id': raw['id'], 'verdict': raw['verdict'], 'reason': _text(raw.get('reason'), 400) or '근거 없음',
                                   'waitSeconds': max(0, min(30, wait)) if retry else 0,
                                   'fromOtherScreen': bool(raw.get('fromOtherScreen')) if retry else False}
-    return [answers.get(item['id']) or {'id': item['id'], 'verdict': 'UNKNOWN', 'reason': 'Claude가 이 항목에 답하지 않았습니다.',
+    return [answers.get(item['id']) or {'id': item['id'], 'verdict': 'UNKNOWN', 'reason': 'LLM이 이 항목에 답하지 않았습니다.',
                                         'waitSeconds': 0, 'fromOtherScreen': False} for item in request['items']]
 
 

@@ -6,7 +6,7 @@ const { languagePolicy, preferKorean, inspectLanguage } = require('./language');
 const { retryPlan } = require('./retry');
 const { sessionOptions } = require('./session');
 
-// Items the crawler could not settle by itself go to a reviewer (Claude, through the management server) once per run.
+// Items the crawler could not settle by itself go to a reviewer (an LLM, through the management server) once per run.
 const REVIEW_LIMIT = 20, REVIEW_IMAGES = 10;
 const navKey = node => `${node.kind}|${JSON.stringify(node.path)}`;
 
@@ -37,6 +37,10 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
   let authenticating = job.loginMethod === 'FORM_AUTO', blockedHost = null, authStatus = 0;
   // Logout is a product function too: it is clicked once, after every other menu, and ends the run.
   let logoutItem = null, loggingOut = false;
+  // Menus of many admin products move by submitting a POST form (pageId + CSRF token). Right after a menu
+  // click, one same-site page navigation by POST is let through; every other non-GET request stays blocked.
+  let menuPosts = 0;
+  const postText = request => { try { const text = request.postData() || ''; try { return decodeURIComponent(text.replace(/\+/g, ' ')); } catch { return text; } } catch { return ''; } };
   // Menus that did not change the screen are tried again later from another screen before anything is concluded.
   const recheckLater = [], sources = new Map();
   // Anomalies for review; pages of anomalies wait (held) so the review can be stored with them.
@@ -83,7 +87,9 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
         // The product's own API host (api.example.com for app.example.com) serves data; pages stay on the allowed sites.
         const offSite = !policy.origins.has(url.origin) && (request.isNavigationRequest() || !policy.related(url.href)) && !policy.asset(request);
         const logoutCall = loggingOut && !offSite && logoutWord.test(url.pathname + ' ' + url.search) && !dangerous.test(url.pathname.replace(logoutWord, ''));
-        if (!logoutCall && (offSite || dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !post))) return route.abort('blockedbyclient');
+        const menuMove = menuPosts > 0 && request.method() === 'POST' && request.isNavigationRequest() && policy.page(url.href) && !dangerous.test(postText(request));
+        if (menuMove) menuPosts--;
+        if (!logoutCall && (offSite || dangerous.test(url.pathname) || (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && !post && !menuMove))) return route.abort('blockedbyclient');
         return route.continue();
       } catch { return route.abort('blockedbyclient'); }
     });
@@ -208,7 +214,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
       anomalies.push({ id: `a${anomalies.length + 1}`, item, counter: 'failed', entry,
         payload: { kind: 'NAVIGATION_FAILED', reason: entry.reason, stage: entry.stage, ...await snapshot(item) } });
     };
-    // One review per run. Claude answers per item; the crawler only executes the fixed instructions.
+    // One review per run. The LLM answers per item; the crawler only executes the fixed instructions.
     const review = async () => {
       reviewDone = true;
       await onProgress(redact({ stage: 'LOADING', current: `스스로 판단하지 못한 ${anomalies.length}건을 LLM이 검토 중`, remaining: queue.length }));
@@ -217,6 +223,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
       catch (error) { if (error.status === 409 || error.message === 'CRAWL_LEASE_LOST') throw error; reviewError = 'REVIEW_UNAVAILABLE'; }
       if (answer?.error) reviewError = String(answer.error).replace(/[^A-Z0-9_]/g, '').slice(0, 60) || 'REVIEW_UNAVAILABLE';
       if (answer?.usage) reviewUsage = answer.usage;
+      const reviewModel = String(answer?.model || '').replace(/[^\w:./-]/g, '').slice(0, 80);
       if (reviewError) unreviewed = anomalies.length;
       const byId = new Map((Array.isArray(answer?.verdicts) ? answer.verdicts : []).map(verdict => [verdict.id, verdict]));
       for (const anomaly of anomalies) {
@@ -228,13 +235,13 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
         if (decided === 'EXPECTED' && !anomaly.provable) {
           if (anomaly.payload.kind === 'LOAD_TIMEOUT') {
             decided = 'RETRY'; wait = 10; other = false;
-            reason = `Claude는 정상으로 봤지만 수집기가 확인할 근거가 없어 10초 더 기다려 다시 확인했습니다. (Claude: ${reason})`;
+            reason = `LLM은 정상으로 봤지만 수집기가 확인할 근거가 없어 10초 더 기다려 다시 확인했습니다. (LLM: ${reason})`;
           } else {
             decided = 'UNKNOWN';
-            reason = `Claude는 정상 동작으로 봤지만 메뉴가 지금 화면을 가리킨다는 근거가 없어 판단 불가로 남깁니다. (Claude: ${reason})`;
+            reason = `LLM은 정상 동작으로 봤지만 메뉴가 지금 화면을 가리킨다는 근거가 없어 판단 불가로 남깁니다. (LLM: ${reason})`;
           }
         }
-        const note = { by: 'CLAUDE', verdict: decided, reason: reason.slice(0, 400) };
+        const note = { by: 'LLM', ...(reviewModel ? { model: reviewModel } : {}), verdict: decided, reason: reason.slice(0, 400) };
         if (decided === 'RETRY') {
           settle(anomaly);
           if (anomaly.page) held.splice(held.indexOf(anomaly.page), 1);
@@ -285,13 +292,16 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
           const end = Math.min(deadline, Date.now() + seconds * 1000);
           stage = 'CLICK_MENU';
           await onProgress(redact({stage:'NAVIGATING',current:item.via?.path?.join(' → ') || '시작 화면',remaining:queue.length+1}));
-          await clickNavigation(page, step, policy, end);
-          stage = 'WAIT_SCREEN';
-          await onProgress(redact({stage:'LOADING',current:item.via?.path?.join(' → ') || '시작 화면',remaining:queue.length+1}));
-          result = await waitForScreen(page, policy, end);
+          menuPosts = 1;
+          try {
+            await clickNavigation(page, step, policy, end);
+            stage = 'WAIT_SCREEN';
+            await onProgress(redact({stage:'LOADING',current:item.via?.path?.join(' → ') || '시작 화면',remaining:queue.length+1}));
+            result = await waitForScreen(page, policy, end);
+          } finally { menuPosts = 0; }
         }
         if (item.extraWait) {
-          // Claude asked for a longer wait: the screen may finish loading late.
+          // The LLM asked for a longer wait: the screen may finish loading late.
           stage = 'WAIT_SCREEN';
           await page.waitForTimeout(Math.max(0, Math.min(item.extraWait, deadline - Date.now() - 1000)));
           result = await waitForScreen(page, policy, Math.min(deadline, Date.now() + seconds * 1000));
@@ -313,7 +323,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
       if(!policy.page(rawUrl)) {
         failed++;pendingPrior.add(item.via?.menuKey || '');
         const reason=rawUrl.startsWith('chrome-error:') ? navigationFailureCode || 'BROWSER_ERROR_PAGE' : 'CONNECTION_SCOPE_BLOCKED';
-        if(skipped.length<500)skipped.push({menuKey:item.via?.menuKey || '',path:item.via?.path || [],stage:'WAIT_SCREEN',reason});
+        {const entry={menuKey:item.via?.menuKey || '',path:item.via?.path || [],stage:'WAIT_SCREEN',reason};if(skipped.length<500)skipped.push(entry);await noteFailure(item,entry);}
         continue;
       }
       const current = normalizedUrl(rawUrl);
@@ -334,12 +344,12 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
           continue;
         }
         failed++;pendingPrior.add(item.via?.menuKey||'');
-        if(skipped.length<500)skipped.push({menuKey:item.via?.menuKey||'',path:item.via?.path||[],stage:'LANGUAGE',reason:'SCREEN_CONTEXT_CHANGED'});
+        {const entry={menuKey:item.via?.menuKey||'',path:item.via?.path||[],stage:'LANGUAGE',reason:'SCREEN_CONTEXT_CHANGED'};if(skipped.length<500)skipped.push(entry);await noteFailure(item,entry);}
         continue;
       }
       if(collectionLanguage.status==='KOREAN_CONFIRMED'&&capturedLanguage.detected==='en') {
         failed++;pendingPrior.add(item.via?.menuKey || '');
-        if(skipped.length<500)skipped.push({menuKey:item.via?.menuKey || '',path:item.via?.path || [],stage:'LANGUAGE',reason:'CRAWL_LANGUAGE_CHANGED'});
+        {const entry={menuKey:item.via?.menuKey || '',path:item.via?.path || [],stage:'LANGUAGE',reason:'CRAWL_LANGUAGE_CHANGED'};if(skipped.length<500)skipped.push(entry);await noteFailure(item,entry);}
         continue;
       }
       await expandNavigation(page, policy);
@@ -350,7 +360,23 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
       const menu = await navigation(page, policy);
       const confirmed = !item.via || state.screenKey !== item.sourceScreenKey || menu.some(node => node.menuKey === item.via.menuKey && node.selected);
       const outcome = state.readiness !== 'READY' ? 'LOAD_TIMEOUT' : confirmed ? 'CONFIRMED' : 'NO_STATE_CHANGE';
-      if (outcome === 'NO_STATE_CHANGE' && !item.recheck && !item.reviewRetry && !item.final) { recheckLater.push(item); continue; }
+      if (outcome === 'NO_STATE_CHANGE' && !item.recheck && !item.reviewRetry && !item.final) {
+        // A click that only opened a closed menu group: the screen stays the same but new menus appear.
+        // Those menus are explored with this click replayed first, instead of treating the group as a dead menu.
+        const before = sources.get(item.sourceScreenKey)?.actions;
+        const revealed = before && item.depth < options.maxDepth ? menu.filter(node => node.kind !== 'GROUP' && node.canExplore !== false
+          && !before.has(navKey(node)) && !visited.has(node.menuKey) && (!retry || retry.visits(node))) : [];
+        if (revealed.length) {
+          for (const node of revealed) {
+            const next = { steps: [...item.steps, node._action], via: node, depth: item.depth + 1, sourcePageIndex: item.sourcePageIndex,
+              sourceScreenKey: item.sourceScreenKey, sourceUrl: item.sourceUrl, sourcePath: item.sourcePath };
+            if (node.logout) { logoutItem ||= { ...next, final: true }; continue; }
+            if (queue.length < 5000) queue.push(next);
+          }
+          continue;
+        }
+        recheckLater.push(item); continue;
+      }
       const previous=prior.get(item.via?.menuKey || '');
       const shouldCapture=!retry||retry.captures(item.via);
       const retained=!shouldCapture||(!retry&&previous?.screenState?.readiness==='READY'&&previous?.transition?.outcome==='CONFIRMED'&&previous?.screenState?.screenKey===state.screenKey);
@@ -384,7 +410,7 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
         const changed=/context.*destroy|frame.*detach|while navigating/i.test(error.message);
         if(!changed && error.name!=='TimeoutError')throw error;
         failed++;pendingPrior.add(item.via?.menuKey || '');
-        if(skipped.length<500)skipped.push({menuKey:item.via?.menuKey || '',path:item.via?.path || [],stage:'CAPTURING',reason:changed?'CAPTURE_CONTEXT_CHANGED':'CAPTURE_TIMEOUT'});
+        {const entry={menuKey:item.via?.menuKey || '',path:item.via?.path || [],stage:'CAPTURING',reason:changed?'CAPTURE_CONTEXT_CHANGED':'CAPTURE_TIMEOUT'};if(skipped.length<500)skipped.push(entry);await noteFailure(item,entry);}
         continue;
       }
       if (screenshot.length > 2 * 1024 * 1024) throw new Error('CAPTURE_TOO_LARGE');

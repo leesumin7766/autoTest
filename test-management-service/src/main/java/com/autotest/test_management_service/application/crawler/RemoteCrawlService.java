@@ -48,6 +48,9 @@ public class RemoteCrawlService {
     private final ConcurrentHashMap<UUID,CompletableFuture<ObjectNode>> reviews=new ConcurrentHashMap<>();
     static final Set<String> REVIEW_KINDS=Set.of("NO_STATE_CHANGE","LOAD_TIMEOUT","NAVIGATION_FAILED");
     static final Set<String> REVIEW_VERDICTS=Set.of("EXPECTED","RETRY","NO_RESPONSE","UNKNOWN");
+    /** 검토자: LLM(이전 기록은 CLAUDE)과 수집기 자체 재확인(RECHECK). 모델 이름은 표시용으로만 남긴다. */
+    static final Set<String> REVIEWERS=Set.of("LLM","CLAUDE","RECHECK");
+    static final String REVIEW_MODEL="[A-Za-z0-9:._/-]{1,80}";
     private static final Set<String> FAILURES=Set.of("LOGIN_FAILED","LOGIN_CONFIRMATION_REQUIRED","LOGIN_METHOD_UNSUPPORTED",
             "TARGET_UNREACHABLE","CERTIFICATE_ERROR","CRAWL_FAILED","AGENT_DISCONNECTED","CAPTURE_TOO_LARGE",
             "LOGIN_NOT_CONFIRMED","LOCAL_RUNNER_UNAVAILABLE","CONNECTION_SCOPE_BLOCKED","PAGE_LOAD_TIMEOUT","CRAWL_LANGUAGE_RESTART_REQUIRED","SESSION_EXPIRED","SESSION_CAPTURE_CANCELED",
@@ -467,8 +470,9 @@ public class RemoteCrawlService {
             for(JsonNode item:items){
                 if(list.size()>=50)break;
                 String verdict=item.path("verdict").asText(), by=item.path("by").asText(), kind=item.path("kind").asText();
-                if(!REVIEW_VERDICTS.contains(verdict)||!Set.of("CLAUDE","RECHECK").contains(by)||!REVIEW_KINDS.contains(kind))continue;
+                if(!REVIEW_VERDICTS.contains(verdict)||!REVIEWERS.contains(by)||!REVIEW_KINDS.contains(kind))continue;
                 var clean=list.addObject().put("by",by).put("verdict",verdict).put("kind",kind).put("reason",limit(item.path("reason").asText(""),400));
+                if(item.path("model").asText("").matches(REVIEW_MODEL))clean.put("model",item.path("model").asText());
                 if(Set.of("RESOLVED","STILL_FAILING").contains(item.path("retryResult").asText()))clean.put("retryResult",item.path("retryResult").asText());
                 var path=clean.putArray("path");
                 for(JsonNode label:item.path("path"))if(label.isTextual()&&path.size()<12)path.add(limit(label.asText(),160));
@@ -483,7 +487,7 @@ public class RemoteCrawlService {
         if(unreviewed>0)out.put("unreviewedCount",Math.min(20,unreviewed));
         return out.isEmpty()?null:out;
     }
-    /** review: 이상 항목을 받아 Claude 검토를 뒤에서 시작한다. review-result: 끝났으면 판정을 돌려준다. */
+    /** review: 이상 항목을 받아 LLM 검토를 뒤에서 시작한다. review-result: 끝났으면 판정을 돌려준다. */
     private ObjectNode review(UUID agent,UUID job,UUID token,String event,JsonNode body){
         var rows=jdbc.queryForList("SELECT purpose FROM playwright_crawl_jobs WHERE job_id=? AND agent_id IS NOT DISTINCT FROM ?::uuid AND claim_token=? AND status='RUNNING' AND lease_expires_at>now()",String.class,job,agent,token);
         if(rows.isEmpty()) throw error(HttpStatus.CONFLICT,"CRAWL_LEASE_LOST","수집이 중단되었거나 실행 권한이 만료되었습니다.");
@@ -562,6 +566,7 @@ public class RemoteCrawlService {
                     .put("fromOtherScreen",item.path("fromOtherScreen").asBoolean());
             }
             if(answer.path("usage").isObject())out.set("usage",answer.path("usage"));
+            if(answer.path("model").asText("").matches(REVIEW_MODEL))out.put("model",answer.path("model").asText());
             return out;
         }catch(InterruptedException interrupted){Thread.currentThread().interrupt();return out.put("error","REVIEW_UNAVAILABLE");}
         catch(Exception failure){return out.put("error","REVIEW_UNAVAILABLE");}
@@ -602,8 +607,9 @@ public class RemoteCrawlService {
         JsonNode transition=body.has("transition")?body.get("transition"):mapper.createObjectNode();
         if(transition instanceof ObjectNode node&&node.has("review")){
             JsonNode review=node.path("review");
-            if(review.isObject()&&REVIEW_VERDICTS.contains(review.path("verdict").asText())&&"CLAUDE".equals(review.path("by").asText())){
-                var clean=mapper.createObjectNode().put("by","CLAUDE").put("verdict",review.path("verdict").asText()).put("reason",limit(review.path("reason").asText(""),400));
+            if(review.isObject()&&REVIEW_VERDICTS.contains(review.path("verdict").asText())&&Set.of("LLM","CLAUDE").contains(review.path("by").asText())){
+                var clean=mapper.createObjectNode().put("by",review.path("by").asText()).put("verdict",review.path("verdict").asText()).put("reason",limit(review.path("reason").asText(""),400));
+                if(review.path("model").asText("").matches(REVIEW_MODEL))clean.put("model",review.path("model").asText());
                 if(Set.of("RESOLVED","STILL_FAILING").contains(review.path("retryResult").asText()))clean.put("retryResult",review.path("retryResult").asText());
                 node.set("review",clean);
             } else node.remove("review");

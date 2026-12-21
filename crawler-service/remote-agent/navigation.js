@@ -9,7 +9,19 @@ async function navigation(page, policy) {
       const frameUrl = normalizedUrl(frame.url());
       const items = await frame.evaluate(() => {
         const selectors = 'nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],aside,.sidebar,#sidebar,header,[role="banner"],.ct-topnav-content,[role="toolbar"],footer,[role="contentinfo"]';
-        const visible = node => { const r = node.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'; };
+        // A closed accordion group often only clips its links (grid-template-rows:0fr, max-height:0 + overflow:hidden):
+        // they keep a size but cannot be clicked. A clipping ancestor (not a scroll container) must show part of them.
+        const visible = node => {
+          const r = node.getBoundingClientRect();
+          if (!(r.width > 0 && r.height > 0) || getComputedStyle(node).visibility === 'hidden') return false;
+          for (let ancestor = node.parentElement; ancestor && ancestor !== document.body; ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            if (!/hidden|clip/.test(style.overflowX + ' ' + style.overflowY)) continue;
+            const box = ancestor.getBoundingClientRect();
+            if (Math.min(r.right, box.right) - Math.max(r.left, box.left) < 1 || Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) < 1) return false;
+          }
+          return true;
+        };
         const label = node => (node?.getAttribute('aria-label') || node?.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 160);
         const ownLabel = container => [...container.querySelectorAll('a,button,[role="menuitem"],[role="tab"],span')]
           .find(node => node.closest('li,[role="treeitem"]') === container && visible(node) && label(node));

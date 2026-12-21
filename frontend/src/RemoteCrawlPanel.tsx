@@ -11,7 +11,7 @@ export type BrowserCheck = { jobId: string; status: 'QUEUED' | 'RUNNING' | 'COMP
   hasTrace?: boolean
   result?: { httpStatus: number; elapsedMs: number; loginVerified: boolean; blockedHost?: string; sessionCaptured?: boolean; finalUrl?: string
     login?: { outcome: string; authStatus: number; elapsedMs: number; path?: string } } }
-type Review = { by: 'CLAUDE' | 'RECHECK'; verdict: string; kind: string; reason: string; retryResult?: string; path: string[] }
+type Review = { by: 'LLM' | 'CLAUDE' | 'RECHECK'; model?: string; verdict: string; kind: string; reason: string; retryResult?: string; path: string[] }
 type Job = BrowserCheck & { createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; reviews?: Review[]; reviewUsage?: {input:number;output:number;cacheRead:number;cacheWrite:number}; reviewError?: string; unreviewedCount?: number; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
 type Page = { pageIndex: number; url: string; title: string; screenState?: { screenKey?: string; readiness?: string; frames?: unknown[] }; transition?: { menuKey?: string; menuPath?: string[]; outcome?: string; review?: { verdict: string; reason: string } } }
 type View = { job: Job | null; pages: Page[]; checks?: Partial<Record<CheckType, BrowserCheck>> }
@@ -63,13 +63,13 @@ function ReviewReadinessBox({ readiness, busy, onWarmup, accepted, onAccept }: {
   </div>
 }
 function ReviewList({ reviews, error, unreviewed }: { reviews: Review[]; error?: string; unreviewed?: number }) {
-  const claude = reviews.filter(review => review.by === 'CLAUDE').length
+  const llm = reviews.filter(review => review.by !== 'RECHECK').length
   return <details className="crawl-review-list" open={!!unreviewed || reviews.some(review => review.verdict === 'NO_RESPONSE' || review.verdict === 'UNKNOWN')}>
-    <summary>스스로 판단하지 못한 항목 검토 <span>{reviews.length}건{claude ? ` · LLM ${claude}건` : ''}{unreviewed ? ` · LLM 미검증 ${unreviewed}건` : ''}</span></summary>
+    <summary>스스로 판단하지 못한 항목 검토 <span>{reviews.length}건{llm ? ` · LLM ${llm}건` : ''}{unreviewed ? ` · LLM 미검증 ${unreviewed}건` : ''}</span></summary>
     {(error || unreviewed) && <p className="error-copy">{error ? `${reviewErrors[error] || `LLM 검토를 받지 못했습니다 (${error})`}. ` : ''}{unreviewed ? `${unreviewed}건을 ‘LLM 미검증’으로 저장했습니다. 수집 화면은 보존되어 있고, 해당 메뉴는 미완료로 남습니다.` : '해당 항목은 미완료로 남겨 두었습니다.'}</p>}
     <ul>{reviews.map((review, index) => <li key={index}>
       <strong>{review.path.join(' → ') || '시작 화면'}</strong>
-      <span className={`review-verdict review-${review.verdict.toLowerCase()}`}>{review.by === 'RECHECK' ? '다시 확인해 정상' : `LLM: ${reviewLabels[review.verdict] || review.verdict}`}{review.retryResult === 'RESOLVED' && review.by === 'CLAUDE' ? ' → 다시 시도해 성공' : review.retryResult === 'STILL_FAILING' ? ' → 다시 시도했지만 실패' : ''}</span>
+      <span className={`review-verdict review-${review.verdict.toLowerCase()}`}>{review.by === 'RECHECK' ? '다시 확인해 정상' : `LLM${review.model ? `(${review.model})` : ''}: ${reviewLabels[review.verdict] || review.verdict}`}{review.retryResult === 'RESOLVED' && review.by !== 'RECHECK' ? ' → 다시 시도해 성공' : review.retryResult === 'STILL_FAILING' ? ' → 다시 시도했지만 실패' : ''}</span>
       <small>{review.reason}</small></li>)}</ul>
   </details>
 }
