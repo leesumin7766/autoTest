@@ -57,8 +57,9 @@ public class FunctionalMenuService {
         input.set("crawlCoverage",coverage);
         if(coverage.path("navigationFailureCount").asInt()>0 || coverage.path("incompleteCount").asInt()>0 || coverage.path("noChangeCount").asInt()>0 || "INCOMPLETE".equals(coverage.path("coverageStatus").asText()))
             warnings.add("화면 수집에 실패·미확인 항목이 있습니다. 전체 메뉴를 확인한 결과가 아니므로 문서 기능의 화면 연결을 검토하세요.");
-        for(var doc:persistence.deliveryDocuments(persistence.findDocumentsBySubmissionId(SubmissionId.of(id)))) {
-            if(!Set.of("FUNCTION_LIST","MANUAL").contains(doc.role().name()))continue;
+        // Each uploaded file is its own evidence source, so a menu row cites the exact manual it came from.
+        for(var doc:persistence.findDocumentsBySubmissionId(SubmissionId.of(id))) {
+            if(!Set.of("FUNCTION_LIST","MANUAL").contains(doc.role().name())||doc.status()!=com.autotest.test_management_service.domain.submission.SubmissionStatus.PARSED||doc.extractedText()==null||doc.extractedText().isBlank())continue;
             chunks(evidence,doc.extractedText(),mapper.createObjectNode().put("kind","DOCUMENT").put("fileId",doc.fileId().toString()).put("role",doc.role().name()).put("filename",doc.originalFilename()),"doc:"+doc.fileId());
         }
         Set<String> seen=new HashSet<>();boolean located=false;
@@ -200,8 +201,8 @@ public class FunctionalMenuService {
         ObjectNode snapshot=value.path("snapshot").deepCopy();
         if(snapshot.path("uploaded").asBoolean()) {
             var evidence=snapshot.withArray("evidence");
-            for(var doc:persistence.deliveryDocuments(persistence.findDocumentsBySubmissionId(SubmissionId.of(id))))
-                if(Set.of("FUNCTION_LIST","MANUAL").contains(doc.role().name()))chunks(evidence,doc.extractedText(),mapper.createObjectNode().put("kind","DOCUMENT").put("filename",doc.originalFilename()),"doc:"+doc.fileId());
+            for(var doc:persistence.findDocumentsBySubmissionId(SubmissionId.of(id)))
+                if(Set.of("FUNCTION_LIST","MANUAL").contains(doc.role().name())&&doc.status()==com.autotest.test_management_service.domain.submission.SubmissionStatus.PARSED&&doc.extractedText()!=null&&!doc.extractedText().isBlank())chunks(evidence,doc.extractedText(),mapper.createObjectNode().put("kind","DOCUMENT").put("filename",doc.originalFilename()),"doc:"+doc.fileId());
         }
         var result=AuthenticationTcContext.detect(mapper,snapshot,value.path("output").path("rows"));
         var saved=setups.get(id,member);

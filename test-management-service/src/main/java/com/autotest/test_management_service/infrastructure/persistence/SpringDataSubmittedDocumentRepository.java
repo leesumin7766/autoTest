@@ -16,6 +16,10 @@ interface SpringDataSubmittedDocumentRepository extends JpaRepository<SubmittedD
 
     boolean existsBySubmissionIdAndRole(UUID submissionId, SubmissionType role);
 
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("delete from SubmittedDocumentEntity document where document.id = :fileId and document.submissionId = :submissionId")
+    int deleteByIdAndSubmissionId(@Param("fileId") UUID fileId, @Param("submissionId") UUID submissionId);
+
         @Modifying(flushAutomatically = true)
         @Query("delete from SubmittedDocumentEntity document where document.id = :fileId " +
             "and document.submissionId = :submissionId and document.role = :role and document.status = :status")

@@ -13,4 +13,6 @@ public interface SubmittedDocumentRepository {
     boolean replaceFailedDocument(UUID previousFileId, SubmittedDocument replacement);
 
     boolean replaceDocument(UUID previousFileId, SubmissionStatus expectedStatus, SubmittedDocument replacement);
+
+    boolean deleteDocument(UUID fileId, SubmissionId submissionId);
 }

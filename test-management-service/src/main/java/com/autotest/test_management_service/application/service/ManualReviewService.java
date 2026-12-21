@@ -121,21 +121,21 @@ public class ManualReviewService {
         catch(Exception e){throw new IllegalStateException(e);}
     }
     /**
-     * 입력 조회: 역할마다 가장 최근의 읽을 수 있는 문서 1건(PARSED·글자 있음). 검토 대상이 없어도 돌려준다(목록이 비어 있을 뿐).
+     * 입력 조회: 읽을 수 있는 문서 전부(PARSED·글자 있음). 한 역할에 파일이 여럿이면(사용자용·관리자용 매뉴얼 등) 모두 쓴다.
+     * 역할 순서, 같은 역할 안에서는 업로드 순서. 검토 대상이 없어도 돌려준다(목록이 비어 있을 뿐).
      * 지문은 규칙 버전·참고 자료(역할·file id·글자 SHA-256)·검토 대상으로 만든다.
      */
     private Sources loadSources(UUID id){
-        var latest=new EnumMap<SubmissionType,SubmittedDocument>(SubmissionType.class);
-        // 업로드 순서(오래된 것 먼저)로 오므로 같은 역할은 뒤에 온 것이 최신이다
+        var byRole=new EnumMap<SubmissionType,List<SubmittedDocument>>(SubmissionType.class);
         for(var document:persistence.findDocumentsBySubmissionId(SubmissionId.of(id))){
             if(document.status()==SubmissionStatus.PARSED&&document.extractedText()!=null&&!document.extractedText().isBlank())
-                latest.put(document.role(),document);
+                byRole.computeIfAbsent(document.role(),role->new ArrayList<>()).add(document);
         }
         var references=new ArrayList<Doc>();
-        for(var document:latest.values())references.add(doc(document));
+        for(var documents:byRole.values())for(var document:documents)references.add(doc(document));
         var targets=new ArrayList<Doc>();
         for(var role:List.of(SubmissionType.MANUAL,SubmissionType.PRODUCT_DESCRIPTION))
-            if(latest.containsKey(role))targets.add(doc(latest.get(role)));
+            for(var document:byRole.getOrDefault(role,List.of()))targets.add(doc(document));
         return new Sources(references,targets,digest(references,targets));
     }
     private static Doc doc(SubmittedDocument document){
@@ -165,10 +165,11 @@ public class ManualReviewService {
      */
     static List<Block> blocks(List<Doc> targets){
         var out=new ArrayList<Block>();
+        // 같은 역할의 파일이 여럿이면 번호를 이어 매긴다(M-1… 이 파일마다 겹치지 않게). 파일이 하나면 예전과 같다.
+        var numbers=new java.util.HashMap<String,Integer>();
         for(var doc:targets){
             String prefix=doc.role()==SubmissionType.MANUAL?"M-":"P-";
-            int number=0;
-            for(String text:textBlocks(doc.text()))out.add(new Block(doc.role().name(),prefix+(++number),text));
+            for(String text:textBlocks(doc.text()))out.add(new Block(doc.role().name(),prefix+numbers.merge(prefix,1,Integer::sum),text));
         }
         return out;
     }
@@ -740,6 +741,20 @@ public class ManualReviewService {
         }catch(java.io.IOException failure){throw new IllegalStateException("Cannot load document checklist",failure);}
     }
     private static String cut(String value,int max){return value.length()>max?value.substring(0,max):value;}
+    private static java.util.Map<SubmissionType,List<Doc>> byRole(List<Doc> docs){
+        var out=new java.util.LinkedHashMap<SubmissionType,List<Doc>>();
+        for(var doc:docs)out.computeIfAbsent(doc.role(),role->new ArrayList<>()).add(doc);
+        return out;
+    }
+    private static String filenames(List<Doc> group){return cut(String.join(" · ",group.stream().map(Doc::filename).toList()),255);}
+    private static String joined(List<Doc> group){
+        var text=new StringBuilder();
+        for(int i=0;i<group.size();i++){
+            if(i>0)text.append("\n\n");
+            text.append(RoleDocuments.header(i+1,group.size(),group.get(i).filename())).append('\n').append(group.get(i).text());
+        }
+        return text.toString();
+    }
     /** 검토 대상이 없는 역할의 체크리스트 항목: Claude 에 보내지 않고 '문서 없음'으로 표시한다(제공 여부는 시험자가 판단) */
     private ArrayNode missingTargetChecklist(Input in){
         var present=new HashSet<String>();for(var doc:in.sources().targets())present.add(doc.role().name());
@@ -756,13 +771,16 @@ public class ManualReviewService {
     private ObjectNode claudeBody(Input in,Review review,List<String> checks,List<Block> blocks,ArrayNode previous){
         var body=mapper.createObjectNode().put("jobId",in.job().toString()).put("attempt",in.attempt());
         body.set("checks",mapper.valueToTree(checks));
+        // 검토 서비스는 역할마다 한 건을 받는다. 같은 역할의 파일이 여럿이면 이름은 ' · '로, 참고 글자는 파일 머리글을 붙여 잇는다.
         var references=body.putArray("references");
-        for(var doc:in.sources().references())references.addObject().put("role",doc.role().name()).put("filename",doc.filename()).put("text",doc.text());
+        for(var group:byRole(in.sources().references()).values())references.addObject().put("role",group.getFirst().role().name())
+            .put("filename",filenames(group)).put("text",group.size()==1?group.getFirst().text():joined(group));
         var targets=body.putArray("targets");
-        for(var doc:in.sources().targets()){
-            var item=targets.addObject().put("role",doc.role().name()).put("filename",doc.filename());
+        for(var group:byRole(in.sources().targets()).values()){
+            String role=group.getFirst().role().name();
+            var item=targets.addObject().put("role",role).put("filename",filenames(group));
             var list=item.putArray("blocks");
-            for(var block:blocks)if(block.role().equals(doc.role().name()))list.addObject().put("blockId",block.blockId()).put("text",block.text());
+            for(var block:blocks)if(block.role().equals(role))list.addObject().put("blockId",block.blockId()).put("text",block.text());
         }
         body.set("context",context(review,checks,previous));
         if(checks.contains("CHECKLIST"))body.set("checklist",checklistItems(mapper));

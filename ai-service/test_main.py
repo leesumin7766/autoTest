@@ -132,6 +132,16 @@ class DocumentIntakeTests(unittest.TestCase):
 
         self.assertEqual(2, len(intake.documents))
 
+    def test_accepts_manual_alone_because_function_list_is_optional(self):
+        intake = DocumentIntake(submissionId=uuid4(), productId=12, documents=[self.make_document("MANUAL")])
+        self.assertEqual(["MANUAL"], [document.role for document in intake.documents])
+
+    def test_rejects_two_documents_of_one_role(self):
+        # Several files of a role reach the AI service already combined into one document.
+        documents = [self.make_document("MANUAL"), self.make_document("MANUAL")]
+        with self.assertRaises(ValidationError):
+            DocumentIntake(submissionId=uuid4(), productId=12, documents=documents)
+
     def test_accepts_all_three_documents(self):
         intake = self.create_intake()
         self.assertEqual(3, len(intake.documents))

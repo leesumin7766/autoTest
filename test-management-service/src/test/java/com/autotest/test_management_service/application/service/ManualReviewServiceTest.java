@@ -75,4 +75,14 @@ class ManualReviewServiceTest {
         assertNotEquals(before, ManualReviewService.digest(refs, changed));
         assertEquals(before, ManualReviewService.digest(refs, targets));
     }
+
+    @Test
+    void twoManualsGetBlockIdsThatDoNotRepeat() {
+        var targets = List.of(
+            new ManualReviewService.Doc(SubmissionType.MANUAL, UUID.randomUUID(), "user.pdf", "사용자 매뉴얼 첫 문단입니다.\n\n두 번째 문단입니다."),
+            new ManualReviewService.Doc(SubmissionType.MANUAL, UUID.randomUUID(), "admin.pdf", "관리자 매뉴얼 문단입니다."));
+        var ids = ManualReviewService.blocks(targets).stream().map(ManualReviewService.Block::blockId).toList();
+        org.junit.jupiter.api.Assertions.assertEquals(ids.size(), new java.util.HashSet<>(ids).size());
+        org.junit.jupiter.api.Assertions.assertEquals("M-1", ids.getFirst());
+    }
 }

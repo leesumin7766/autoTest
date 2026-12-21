@@ -345,7 +345,7 @@ export function TcGenerationPanel({ submissionId, memberId, deliveryStatus, pref
       <input id="menu-tree-upload" type="file" accept=".json,application/json"
         onChange={event => { const input = event.currentTarget; void uploadMenuTree(input.files?.[0]).finally(() => { input.value = '' }) }} />
     </div>}
-    {ready && menuTreeApproved && !tcDocumentsReady && <p role="status">TC 프롬프트를 만들려면 기능리스트와 매뉴얼이 정상 파싱되어야 합니다.</p>}
+    {ready && menuTreeApproved && !tcDocumentsReady && <p role="status">TC 프롬프트를 만들려면 사용자 매뉴얼이 정상 파싱되어야 합니다.</p>}
     {ready && menuTreeApproved && tcDocumentsReady && <div className="external-prompt-actions">
       <button className="primary-button" disabled={promptBusy} onClick={() => void loadExternalPrompt(0)}>
         {promptBusy ? '프롬프트 준비 중…' : externalPrompt ? '프롬프트 다시 만들기' : '외부 LLM용 프롬프트 만들기'}</button>

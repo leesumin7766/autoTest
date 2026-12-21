@@ -24,8 +24,8 @@ import com.autotest.test_management_service.infrastructure.persistence.S3Cleanup
 public class SubmissionPersistenceService {
     // Longer than the AI HTTP read timeout so a live attempt is never claimed twice.
     public static final java.time.Duration AI_DELIVERY_LEASE = java.time.Duration.ofSeconds(45);
-    private static final List<SubmissionType> REQUIRED_ROLES = List.of(
-            SubmissionType.FUNCTION_LIST, SubmissionType.MANUAL);
+    // 매뉴얼만 필수. 기능리스트·시험합의서는 없어도 진행하고 사전 점검이 경고로 알린다.
+    private static final List<SubmissionType> REQUIRED_ROLES = List.of(SubmissionType.MANUAL);
 
     private final SubmissionRepository submissionRepository;
     private final SubmittedDocumentRepository submittedDocumentRepository;
@@ -56,6 +56,15 @@ public class SubmissionPersistenceService {
 
     @Transactional
     public SubmittedDocument saveDocument(SubmittedDocument document) {
+        if (document.role().isCorePipelineRole()) {
+            // Same lock as claimAiDelivery: a core file cannot slip into a set whose verification already started.
+            submissionRepository.findByIdForUpdate(document.submissionId())
+                    .orElseThrow(() -> new IllegalArgumentException("Submission not found"));
+            if (isReplacementClosed(document.submissionId())) {
+                throw new com.autotest.test_management_service.exception.TestManagementException(
+                        com.autotest.test_management_service.exception.TestManagementErrorCode.DOCUMENT_SET_LOCKED);
+            }
+        }
         SubmittedDocument saved = submittedDocumentRepository.save(document);
         refreshSetStatus(document.submissionId());
         return saved;
@@ -95,6 +104,37 @@ public class SubmissionPersistenceService {
             refreshSetStatus(submission, replacement.submissionId());
         cleanupOutboxRepository.schedule(previousStoredPath);
         return replacement;
+    }
+
+    /** Removes one uploaded file. Core files can be removed only while the set has not gone to verification. */
+    @Transactional
+    public SubmittedDocument deleteDocument(SubmissionId submissionId, UUID fileId) {
+        Submission submission = submissionRepository.findByIdForUpdate(submissionId)
+                .orElseThrow(() -> new IllegalArgumentException("Submission not found"));
+        SubmittedDocument document = submittedDocumentRepository.findBySubmissionId(submissionId).stream()
+                .filter(candidate -> candidate.fileId().equals(fileId)).findFirst()
+                .orElseThrow(() -> new com.autotest.test_management_service.exception.TestManagementException(
+                        com.autotest.test_management_service.exception.TestManagementErrorCode.DOCUMENT_NOT_FOUND));
+        boolean corePipeline = document.role().isCorePipelineRole();
+        if (corePipeline && isReplacementClosed(submissionId)) {
+            throw new com.autotest.test_management_service.exception.TestManagementException(
+                    com.autotest.test_management_service.exception.TestManagementErrorCode.DOCUMENT_SET_LOCKED);
+        }
+        boolean blocked = corePipeline && isAiDeliveryBlocked(submissionId);
+        if (!submittedDocumentRepository.deleteDocument(fileId, submissionId)) {
+            throw new IllegalStateException("Document changed before deletion");
+        }
+        if (blocked) {
+            jdbcTemplate.update("""
+                    UPDATE submission_ai_deliveries
+                    SET status = 'NOT_READY', preflight_result = NULL, block_reasons = NULL,
+                        blocked_at = NULL, last_error = NULL, updated_at = now()
+                    WHERE submission_id = ? AND status = 'BLOCKED'
+                    """, submissionId.value());
+        }
+        refreshSetStatus(submission, submissionId);
+        cleanupOutboxRepository.schedule(document.storedPath());
+        return document;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -165,30 +205,31 @@ public class SubmissionPersistenceService {
         return submissionRepository.save(submission.withProcessingStatus(status));
     }
 
-    private boolean hasAllReadyDocuments(List<SubmittedDocument> allDocuments) {
-        List<SubmittedDocument> documents = allDocuments.stream()
-                .filter(document -> document.role().isCorePipelineRole()).toList();
-        if (documents.size() < REQUIRED_ROLES.size() || documents.size() > REQUIRED_ROLES.size() + 1) {
-            return false;
-        }
+    private boolean hasAllReadyDocuments(List<SubmittedDocument> documents) {
+        return isCompleteDeliverySet(documents);
+    }
+
+    /**
+     * The verified set as AI, menu tree and TC generation see it: one document per core role (files of a role
+     * combined by {@link RoleDocuments}), a manual present, and every document readable.
+     */
+    public static boolean isCompleteDeliverySet(List<SubmittedDocument> documents) {
         EnumSet<SubmissionType> roles = EnumSet.noneOf(SubmissionType.class);
         for (SubmittedDocument document : documents) {
-            if (!(REQUIRED_ROLES.contains(document.role()) || document.role() == SubmissionType.AGREEMENT)
-                    || !roles.add(document.role())
-                    || document.status() != SubmissionStatus.PARSED
-                    || document.extractedText() == null || document.extractedText().isBlank()) {
+            if (!document.role().isCorePipelineRole() || !roles.add(document.role()) || !RoleDocuments.readable(document)) {
                 return false;
             }
         }
         return roles.containsAll(REQUIRED_ROLES);
     }
 
-    /** An unreadable optional agreement is treated as omitted; the core documents still gate preflight. */
+    /**
+     * The core documents sent for verification, one per role: several files of a role become one document.
+     * An unreadable optional agreement file is treated as omitted; manual and function-list files still gate preflight.
+     */
     public List<SubmittedDocument> deliveryDocuments(List<SubmittedDocument> documents) {
-        return documents.stream().filter(document -> document.role().isCorePipelineRole()
-                && (document.role() != SubmissionType.AGREEMENT
-                    || (document.status() == SubmissionStatus.PARSED
-                        && document.extractedText() != null && !document.extractedText().isBlank()))).toList();
+        return RoleDocuments.combine(documents.stream().filter(document -> document.role().isCorePipelineRole()
+                && (document.role() != SubmissionType.AGREEMENT || RoleDocuments.readable(document))).toList());
     }
 
     @Transactional(readOnly = true)
@@ -200,7 +241,7 @@ public class SubmissionPersistenceService {
     }
 
     // BLOCKED and the NOT_READY state left by a blocked replacement stay replaceable; a live or finished delivery does not.
-    private boolean isReplacementClosed(SubmissionId id) {
+    public boolean isReplacementClosed(SubmissionId id) {
         Boolean closed = jdbcTemplate.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1 FROM submission_ai_deliveries

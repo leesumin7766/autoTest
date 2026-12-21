@@ -26,13 +26,15 @@ def draft(quote="The export button downloads a CSV file."):
 
 
 class TcTests(unittest.TestCase):
-    def test_agreement_is_optional_but_function_list_and_manual_are_required(self):
+    def test_manual_is_required_and_function_list_and_agreement_are_optional(self):
         request = body()
         self.assertEqual({"FUNCTION_LIST", "MANUAL"}, {document.role for document in request.documents})
         payload = request.model_dump()
-        payload["documents"] = [document for document in payload["documents"] if document["role"] != "MANUAL"]
+        without_manual = dict(payload, documents=[d for d in payload["documents"] if d["role"] != "MANUAL"])
         with self.assertRaises(ValidationError):
-            TcGenerationRequest.model_validate(payload)
+            TcGenerationRequest.model_validate(without_manual)
+        manual_only = dict(payload, documents=[d for d in payload["documents"] if d["role"] == "MANUAL"])
+        self.assertEqual(["MANUAL"], [d.role for d in TcGenerationRequest.model_validate(manual_only).documents])
 
     def test_complete_coverage_and_prompt_budget(self):
         request = body()

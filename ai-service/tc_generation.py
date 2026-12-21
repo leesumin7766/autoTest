@@ -54,9 +54,9 @@ class TcGenerationRequest(BaseModel):
     @model_validator(mode="after")
     def required_tc_documents(self):
         roles = [document.role for document in self.documents]
-        if not {"FUNCTION_LIST", "MANUAL"}.issubset(roles) or len(roles) != len(set(roles)) \
-                or set(roles) - {"AGREEMENT", "FUNCTION_LIST", "MANUAL"} or len(roles) not in (2, 3):
-            raise ValueError("Function list and manual are required; agreement is optional")
+        if "MANUAL" not in roles or len(roles) != len(set(roles)) \
+                or set(roles) - {"AGREEMENT", "FUNCTION_LIST", "MANUAL"}:
+            raise ValueError("A manual is required; function list and agreement are optional")
         if any(not document.extractedText.strip() for document in self.documents):
             raise ValueError("Extracted text must not be empty")
         return self

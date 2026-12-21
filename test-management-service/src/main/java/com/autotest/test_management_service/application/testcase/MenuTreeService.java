@@ -72,12 +72,8 @@ public class MenuTreeService {
         if (!submission.memberId().value().equals(memberId))
             throw error(HttpStatus.FORBIDDEN, "FORBIDDEN", "이 문서 세트에 접근할 수 없습니다.");
         var docs = submissions.deliveryDocuments(submissions.findDocumentsBySubmissionId(SubmissionId.of(id)));
-        var roles = docs.stream().map(d -> d.role()).collect(java.util.stream.Collectors.toSet());
-        if (!roles.containsAll(Set.of(com.autotest.test_management_service.domain.submission.SubmissionType.FUNCTION_LIST,
-                    com.autotest.test_management_service.domain.submission.SubmissionType.MANUAL))
-                || docs.size() < 2 || docs.size() > 3 || roles.size() != docs.size()
-                || docs.stream().anyMatch(d -> d.status() != SubmissionStatus.PARSED || d.extractedText() == null || d.extractedText().isBlank()))
-            throw error(HttpStatus.CONFLICT, "DOCUMENTS_NOT_READY", "기능리스트와 매뉴얼이 정상 파싱되어야 합니다.");
+        if (!com.autotest.test_management_service.application.service.SubmissionPersistenceService.isCompleteDeliverySet(docs))
+            throw error(HttpStatus.CONFLICT, "DOCUMENTS_NOT_READY", "매뉴얼이 등록되고 등록한 문서가 모두 정상 파싱되어야 합니다.");
         var verdict = verdicts.findDeliveryVerdict(id).orElse(null);
         if (verdict == null || !"DELIVERED".equals(verdict.status()))
             throw error(HttpStatus.CONFLICT, "PREFLIGHT_NOT_VERIFIED", "문서 검증이 완료되지 않았습니다.");
@@ -96,11 +92,7 @@ public class MenuTreeService {
     public JsonNode status(UUID id, long memberId) {
         authorize(id, memberId);
         var docs = submissions.deliveryDocuments(submissions.findDocumentsBySubmissionId(SubmissionId.of(id)));
-        var roles = docs.stream().map(d -> d.role()).collect(java.util.stream.Collectors.toSet());
-        boolean complete = roles.containsAll(Set.of(com.autotest.test_management_service.domain.submission.SubmissionType.FUNCTION_LIST,
-                    com.autotest.test_management_service.domain.submission.SubmissionType.MANUAL))
-                && docs.size() >= 2 && docs.size() <= 3 && roles.size() == docs.size()
-                && docs.stream().allMatch(d -> d.status() == SubmissionStatus.PARSED && d.extractedText() != null && !d.extractedText().isBlank());
+        boolean complete = com.autotest.test_management_service.application.service.SubmissionPersistenceService.isCompleteDeliverySet(docs);
         if (!complete) { ObjectNode response = mapper.createObjectNode(); response.putNull("menuTree"); return response; }
         String digest = DocumentDigest.of(docs);
         var rows = jdbc.query("SELECT member_id, manual_file_id, document_digest, tree_status, tree_json FROM menu_tree_approvals WHERE submission_id=?",

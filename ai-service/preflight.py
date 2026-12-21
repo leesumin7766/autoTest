@@ -53,7 +53,12 @@ def evaluate_preflight(documents: list[dict[str, Any]]) -> dict[str, Any]:
     if "AGREEMENT" not in present_roles:
         warnings.append(_warning(
             "AGREEMENT_DOCUMENT_MISSING", "AGREEMENT", "WARNING",
-            "시험합의서가 없어 시험 범위·합의 기준 확인은 생략했습니다. 기능리스트와 매뉴얼 기준으로 점검합니다.",
+            "시험합의서가 없어 시험 범위·합의 기준 확인은 생략했습니다. 등록된 문서 기준으로 점검합니다.",
+        ))
+    if "FUNCTION_LIST" not in present_roles:
+        warnings.append(_warning(
+            "FUNCTION_LIST_DOCUMENT_MISSING", "FUNCTION_LIST", "WARNING",
+            "기능리스트가 없어 매뉴얼과 화면 수집 결과로 기능을 정리합니다. 시험 범위는 업체와 따로 확인하세요.",
         ))
     jev_state_documents = []
     truncated_roles = set()

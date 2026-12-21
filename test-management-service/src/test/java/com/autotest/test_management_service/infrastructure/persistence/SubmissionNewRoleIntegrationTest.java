@@ -118,12 +118,84 @@ class SubmissionNewRoleIntegrationTest {
         assertEquals(before, after);
     }
 
+    @Test
+    void manualAloneIsEnoughToStartVerification() {
+        insertDocument("MANUAL", "PARSED", "manual body");
+        var claim = submissionPersistenceService.claimAiDelivery(SubmissionId.of(submissionId));
+        assertTrue(claim.isPresent());
+        assertEquals(List.of(SubmissionType.MANUAL), claim.get().documents().stream().map(document -> document.role()).toList());
+    }
+
+    @Test
+    void severalManualsAreSentAsOneDocumentInUploadOrder() {
+        UUID first = insertDocument("MANUAL", "PARSED", "user manual body", "사용자 매뉴얼.pdf", 1);
+        insertDocument("MANUAL", "PARSED", "admin manual body", "관리자 매뉴얼.pdf", 2);
+        insertDocument("FUNCTION_LIST", "PARSED", "function list body");
+
+        var documents = submissionPersistenceService.deliveryDocuments(
+                submissionPersistenceService.findDocumentsBySubmissionId(SubmissionId.of(submissionId)));
+        var manual = documents.stream().filter(document -> document.role() == SubmissionType.MANUAL).toList();
+        assertEquals(1, manual.size());
+        assertEquals(first, manual.getFirst().fileId());
+        assertEquals("[파일 1/2: 사용자 매뉴얼.pdf]\nuser manual body\n\n[파일 2/2: 관리자 매뉴얼.pdf]\nadmin manual body",
+                manual.getFirst().extractedText());
+        assertEquals(SubmissionStatus.PARSED, manual.getFirst().status());
+        assertTrue(SubmissionPersistenceService.isCompleteDeliverySet(documents));
+        assertTrue(submissionPersistenceService.claimAiDelivery(SubmissionId.of(submissionId)).isPresent());
+    }
+
+    @Test
+    void oneUnreadableManualHoldsVerification() {
+        insertDocument("MANUAL", "PARSED", "user manual body", "a.pdf", 1);
+        insertDocument("MANUAL", "FAILED", "", "b.pdf", 2);
+        SubmissionId id = SubmissionId.of(submissionId);
+        assertFalse(submissionPersistenceService.claimAiDelivery(id).isPresent());
+        assertEquals(SubmissionStatus.FAILED, submissionPersistenceService.refreshSetStatus(id).status());
+    }
+
+    @Test
+    void aSingleFileKeepsItsDigestSoVerifiedSetsStayValid() {
+        insertDocument("FUNCTION_LIST", "PARSED", "function list body");
+        insertDocument("MANUAL", "PARSED", "manual body");
+        var raw = submissionPersistenceService.findDocumentsBySubmissionId(SubmissionId.of(submissionId));
+        assertEquals(DocumentDigest.of(raw), DocumentDigest.of(submissionPersistenceService.deliveryDocuments(raw)));
+    }
+
+    @Test
+    void aFileCanBeRemovedUntilVerificationStarts() {
+        UUID keep = insertDocument("MANUAL", "PARSED", "manual body", "a.pdf", 1);
+        UUID remove = insertDocument("MANUAL", "PARSED", "wrong manual", "b.pdf", 2);
+        SubmissionId id = SubmissionId.of(submissionId);
+
+        submissionPersistenceService.deleteDocument(id, remove);
+        assertEquals(List.of(keep), submissionPersistenceService.findDocumentsBySubmissionId(id).stream()
+                .map(document -> document.fileId()).toList());
+
+        jdbcTemplate.update("INSERT INTO submission_ai_deliveries (submission_id, status, attempt_count, updated_at) "
+                + "VALUES (?, 'DELIVERED', 1, now())", submissionId);
+        var locked = org.junit.jupiter.api.Assertions.assertThrows(
+                com.autotest.test_management_service.exception.TestManagementException.class,
+                () -> submissionPersistenceService.deleteDocument(id, keep));
+        assertEquals(com.autotest.test_management_service.exception.TestManagementErrorCode.DOCUMENT_SET_LOCKED.getMessage(),
+                locked.getMessage());
+        assertEquals(1, submissionPersistenceService.findDocumentsBySubmissionId(id).size());
+    }
+
     private void insertDocument(String role, String status, String extractedText) {
         jdbcTemplate.update("""
                 INSERT INTO submission_files (file_id, submission_id, role, file_type, file_format, original_filename,
                     mime_type, stored_path, extracted_text, status, uploaded_at)
                 VALUES (?, ?, ?, 'PDF', 'PDF', ?, 'application/pdf', 's3://autotest-docs/test', ?, ?, now())
                 """, UUID.randomUUID(), submissionId, role, role + ".pdf", extractedText, status);
+    }
+
+    private UUID insertDocument(String role, String status, String extractedText, String filename, int minute) {
+        UUID fileId = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO submission_files (file_id, submission_id, role, file_type, file_format, original_filename, "
+                + "mime_type, stored_path, extracted_text, status, uploaded_at) VALUES (?, ?, ?, 'PDF', 'PDF', ?, 'application/pdf', "
+                + "'s3://autotest-docs/test', ?, ?, timestamptz '2026-12-21 09:00:00+00' + (? * interval '1 minute'))",
+                fileId, submissionId, role, filename, extractedText, status, minute);
+        return fileId;
     }
 
     private String documentStatus(String role) {
