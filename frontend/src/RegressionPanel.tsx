@@ -12,14 +12,16 @@ type Defect = {
   latestRound?: number; history?: { round: number; vendorStatus: string; vendorResponse: string }[]
 }
 type Report = { reportId: string; round: number; filename: string; status: string; errorCode?: string | null; createdAt: string; proposal: { defects?: Defect[]; droppedCount?: number; model?: string } }
-type Artifact = { artifactId: string; role: string; version: number; filename: string; createdAt: string; chars: number }
+type Artifact = { artifactId: string; role: string; version: number; filename: string; createdAt: string; chars: number; sourceFileId?: string | null; sourceFilename?: string | null }
+/** 01 자료의 매뉴얼·제품설명서 파일. 패치 판은 이 파일마다 2판·3판…으로 센다 */
+type SourceFile = { fileId: string; role: string; filename: string }
 type CheckRow = { defectId: string; target: string; verdict: string; source: string; reason: string; evidenceBlockId: string; evidenceQuote: string; programCheckNeeded?: boolean }
 type Candidate = { blockId: string; quote: string; problem: string; suggestion: string }
 type Check = {
   checkId: string; artifactId: string; role: string; version: number; filename: string; previousLabel: string; status: string; errorCode?: string | null; createdAt: string
   result: { checks?: CheckRow[]; newCandidates?: Candidate[]; diff?: { summary?: Record<string, number> }; model?: string | null }
 }
-type View = { configured: boolean; reports: Report[]; defects: Defect[]; artifacts: Artifact[]; checks: Check[] }
+type View = { configured: boolean; reports: Report[]; defects: Defect[]; artifacts: Artifact[]; checks: Check[]; sourceFiles?: SourceFile[] }
 
 const TARGETS: Record<string, string> = { PROGRAM: '프로그램', MANUAL: '매뉴얼', PRODUCT_DESCRIPTION: '제품설명서', MISMATCH: '불일치', UNKNOWN: '미정' }
 const VENDOR: Record<string, string> = { FIXED: '수정 완료', WILL_FIX: '다음 패치에 수정', WONT_FIX: '수정 안 함', DISPUTED: '이견', NO_RESPONSE: '응답 없음' }
@@ -31,6 +33,8 @@ const ERRORS: Record<string, string> = {
   REGRESSION_EXTRACT_FAILED: '파일에서 글자를 읽지 못했습니다. 글자층이 있는 파일인지 확인해 주세요.',
   REGRESSION_TEXT_TOO_LARGE: '문서 글자가 너무 많습니다.',
   REGRESSION_BASE_REQUIRED: '비교할 이전 판이 없습니다. 01 자료 등록에 최초 문서를 먼저 올려 주세요.',
+  REGRESSION_SOURCE_REQUIRED: '같은 종류 파일이 여러 개입니다. 어느 01 파일의 새 판인지 골라 주세요.',
+  REGRESSION_SOURCE_INVALID: '고른 파일이 01 자료의 해당 종류 파일이 아닙니다.',
   REGRESSION_DEFECTS_REQUIRED: '결함리포트를 먼저 올리고 결함을 저장해 주세요.',
   REGRESSION_CHECK_RUNNING: '진행 중인 대조가 끝난 뒤 다시 시도해 주세요.',
   REGRESSION_DEFECT_ID_INVALID: '결함 번호가 비었거나 겹칩니다.',
@@ -68,6 +72,7 @@ export function RegressionPanel({ submissionId, memberId, active }: { submission
   const [busy, setBusy] = useState(false)
   const [round, setRound] = useState(1)
   const [role, setRole] = useState('MANUAL')
+  const [sourceFileId, setSourceFileId] = useState('')
   const [editing, setEditing] = useState<{ reportId: string; defects: Defect[] } | null>(null)
   const [selectedCheck, setSelectedCheck] = useState('')
 
@@ -83,8 +88,9 @@ export function RegressionPanel({ submissionId, memberId, active }: { submission
     return () => window.clearInterval(timer)
   }, [active, running, load])
 
-  async function upload(path: string, file: File, field: [string, string]) {
+  async function upload(path: string, file: File, field: [string, string], extra?: [string, string]) {
     const form = new FormData(); form.append('file', file); form.append(field[0], field[1])
+    if (extra) form.append(extra[0], extra[1])
     setBusy(true); setError('')
     try { await apiFetch(`${base}/${path}`, { method: 'POST', headers, body: form }); await load() }
     catch (failure) { setError(message(failure)) }
@@ -120,6 +126,13 @@ export function RegressionPanel({ submissionId, memberId, active }: { submission
     return out
   }, [view])
   const shown = view?.checks.find(c => c.checkId === selectedCheck) ?? view?.checks.find(c => c.status !== 'RUNNING')
+  // 패치 판이 고친 01 파일: 종류별 파일이 여럿이면 고르게 하고, 하나면 서버가 정한다
+  const sources = (view?.sourceFiles ?? []).filter(f => f.role === role)
+  const source = sources.length > 1 ? (sources.some(f => f.fileId === sourceFileId) ? sourceFileId : sources[0].fileId) : ''
+  const sourceOf = (artifactId: string) => {
+    const artifact = view?.artifacts.find(a => a.artifactId === artifactId)
+    return (view?.sourceFiles ?? []).filter(f => f.role === artifact?.role).length > 1 ? artifact?.sourceFilename ?? '' : ''
+  }
 
   if (!view) return <section className="regression-panel"><p>{error || '불러오는 중…'}</p></section>
   return <section className="regression-panel" aria-label="08 회귀 시험">
@@ -196,9 +209,12 @@ export function RegressionPanel({ submissionId, memberId, active }: { submission
     <section className="regression-block">
       <h3>3. 패치 문서 대조</h3>
       <div className="regression-toolbar">
-        <select aria-label="문서 종류" value={role} onChange={e => setRole(e.target.value)}>{Object.entries(ROLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+        <select aria-label="문서 종류" value={role} onChange={e => { setRole(e.target.value); setSourceFileId('') }}>{Object.entries(ROLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+        {sources.length > 1 && <select aria-label="고친 01 파일" value={source} onChange={e => setSourceFileId(e.target.value)}>
+          {sources.map(f => <option key={f.fileId} value={f.fileId}>{f.filename}의 새 판</option>)}
+        </select>}
         <label className="quiet-button">패치 후 문서 올리기
-          <input type="file" hidden disabled={busy || !view.configured || view.defects.length === 0} accept=".pdf,.docx,.hwp,.hwpx,.txt,.xlsx" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload('artifacts', f, ['role', role]) }} />
+          <input type="file" hidden disabled={busy || !view.configured || view.defects.length === 0} accept=".pdf,.docx,.hwp,.hwpx,.txt,.xlsx" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload('artifacts', f, ['role', role], source ? ['sourceFileId', source] : undefined) }} />
         </label>
         <span className="regression-hint">이전 판(직전 패치 판, 없으면 01 자료)과 비교합니다. 프로그램 패치 대조는 아직 없습니다.</span>
       </div>
@@ -208,7 +224,7 @@ export function RegressionPanel({ submissionId, memberId, active }: { submission
           const counts: Record<string, number> = {}
           for (const row of c.result.checks ?? []) counts[row.verdict] = (counts[row.verdict] ?? 0) + 1
           return <tr key={c.checkId} className={shown?.checkId === c.checkId ? 'selected' : undefined}>
-            <td>{ROLES[c.role]} {c.version}판 <small>{c.filename}</small></td><td>{c.previousLabel}</td>
+            <td>{ROLES[c.role]} {c.version}판 <small>{c.filename}</small>{sourceOf(c.artifactId) && <div><small>원본: {sourceOf(c.artifactId)}</small></div>}</td><td>{c.previousLabel}</td>
             <td>{STATUS[c.status] ?? c.status}{c.status === 'RUNNING' && <span className="spinner" aria-hidden />} {errorText(c.errorCode)}</td>
             <td>{Object.entries(counts).map(([k, v]) => `${VERDICTS[k] ?? k} ${v}`).join(' · ')}{c.result.newCandidates?.length ? ` · 새 후보 ${c.result.newCandidates.length}` : ''}</td>
             <td>{c.status !== 'RUNNING' && <button className="quiet-button" onClick={() => setSelectedCheck(c.checkId)}>보기</button>}

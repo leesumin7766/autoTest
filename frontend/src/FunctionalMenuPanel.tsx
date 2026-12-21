@@ -77,7 +77,7 @@ export function FunctionalMenuPanel({ submissionId, memberId, ready, active = tr
       </select></label></div>
     <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy||running||dirty||!product.trim()||!view.crawls.length} onClick={()=>void action(()=>start('EXTERNAL'))}>내 LLM용 제품 프롬프트 만들기</button>
       <button type="button" disabled={busy||dirty} onClick={()=>void action(()=>refresh())}>수집 결과·작업 새로고침</button></div>
-    <p>업로드한 기능리스트·매뉴얼과 같은 제품의 수집 대상을 선택하세요.</p>
+    <p>업로드한 문서(매뉴얼·기능리스트)와 같은 제품의 수집 대상을 선택하세요.</p>
     {error&&<p className="error-copy" role="alert">{error}</p>}
     {notice&&<p role="status">{notice}</p>}
     {view.history.length>0&&<label>작성 이력<select value={selected||job?.jobId||''} disabled={busy||dirty} onChange={event=>{setSelected(event.target.value);setPrompt('');setExternal('')}}>{view.history.map(item=><option key={item.jobId} value={item.jobId}>{item.productName} · {item.status} · {item.jobId.slice(0,8)}</option>)}</select></label>}

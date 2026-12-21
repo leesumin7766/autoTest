@@ -229,8 +229,9 @@ public class ProductDescriptionWorker {
 
     /** Only the documents of the existing pipeline may reach the AI service; the newer roles stay stored. */
     private List<SubmittedDocument> pipelineDocuments(UUID submissionId) {
-        return submissions.findDocumentsBySubmissionId(SubmissionId.of(submissionId)).stream()
-                .filter(document -> document.role().isCorePipelineRole()).toList();
+        return com.autotest.test_management_service.application.service.RoleDocuments.combine(
+                submissions.findDocumentsBySubmissionId(SubmissionId.of(submissionId)).stream()
+                .filter(document -> document.role().isCorePipelineRole()).toList());
     }
 
     private JsonNode preflightWarnings(UUID submissionId) {

@@ -16,8 +16,9 @@ export type Candidate = {
   suggestion?: string
   typo?: { original: string; suggestion: string } | null
   evidence?: {
-    /** 새 형식: role + blockId(검토 대상 블록이면 blockId, 참고 자료면 null). 예전 형식: page 만 있다 */
-    document?: { role?: string | null; page?: number | null; blockId?: string | null; quote: string }[]
+    /** 새 형식: role + blockId(검토 대상 블록이면 blockId, 참고 자료면 null). 예전 형식: page 만 있다.
+     *  filename·filePage: 블록이 든 파일과 PDF 쪽(매뉴얼이 여러 파일일 때 어느 파일인지) */
+    document?: { role?: string | null; page?: number | null; blockId?: string | null; filename?: string | null; filePage?: number | null; quote: string }[]
     screens?: { kind: string; id: string; label?: string; quote: string }[]
     execution?: { runId?: string; caseId: string; quote: string }[]
     documents?: { role: string; quote: string }[]
@@ -55,11 +56,13 @@ type Draft = { targets: string[]; quality: string; severity: string; note: strin
 
 const MAX_TARGETS = 10
 
-/** 문서 근거 표기. 역할·블록이 있으면 "사용자 매뉴얼 M-12"(참고 자료는 역할 이름만), 예전 형식(page)은 "PDF n페이지" */
-function documentLabel(item: { role?: string | null; page?: number | null; blockId?: string | null }): string {
+/** 문서 근거 표기. 역할·블록이 있으면 "사용자 매뉴얼 M-12 · 관리자 매뉴얼.pdf 3쪽"(참고 자료는 역할 이름만), 예전 형식(page)은 "PDF n페이지" */
+function documentLabel(item: { role?: string | null; page?: number | null; blockId?: string | null; filename?: string | null; filePage?: number | null }): string {
   if (item.role) {
     const name = roleLabels[item.role] ?? item.role
-    return item.blockId ? `${name} ${item.blockId}` : name
+    if (!item.blockId) return name
+    const where = item.filename ? ` · ${item.filename}${item.filePage != null ? ` ${item.filePage}쪽` : ''}` : ''
+    return `${name} ${item.blockId}${where}`
   }
   if (item.page != null) return `PDF ${item.page}페이지`
   return item.blockId ?? '문서'

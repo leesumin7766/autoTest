@@ -32,6 +32,16 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual({"FUNCTION_LIST", "MANUAL"},
                          {item["role"] for item in result["diagnostics"]["documents"]})
 
+    def test_missing_function_list_is_only_a_warning(self):
+        documents = [self.documents[2]]
+        with patch.dict(os.environ, {}, clear=True):
+            result = evaluate_preflight(documents)
+
+        self.assertEqual("READY_WITH_WARNINGS", result["decision"])
+        warning = next(w for w in result["warnings"] if w["code"] == "FUNCTION_LIST_DOCUMENT_MISSING")
+        self.assertEqual(("WARNING", "FUNCTION_LIST"), (warning["severity"], warning["role"]))
+        self.assertTrue(result["generationGate"]["allowed"])
+
     def test_small_amount_of_unreadable_characters_warns(self):
         damaged = self.documents.copy()
         damaged[1] = self.document("FUNCTION_LIST", "A" * 99 + "\ufffd")

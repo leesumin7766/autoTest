@@ -67,9 +67,11 @@ public class SubmissionService {
         }
 
         SubmittedDocument document;
+        List<Integer> pageStarts = List.of();
         try (InputStream parserInput = fileStoragePort.load(storedPath)) {
             ParsedContent parsedContent = prepared.parser().parse(prepared.metadata(), parserInput);
             String extractedText = parsedContent.extractedText();
+            pageStarts = parsedContent.pageStarts();
             document = document(uploadedSubmission.submissionId(), role, prepared, storedPath,
                     extractedText, SubmissionStatus.PARSED, null);
         } catch (Exception extractionFailure) {
@@ -78,6 +80,7 @@ public class SubmissionService {
                     "", SubmissionStatus.FAILED, reason);
         }
         submissionPersistenceService.saveDocument(document);
+        submissionPersistenceService.savePageStarts(document.fileId(), pageStarts);
         return submissionPersistenceService.findById(uploadedSubmission.submissionId()).orElseThrow();
     }
 
@@ -92,8 +95,9 @@ public class SubmissionService {
         if (!submission.memberId().equals(memberId)) {
             throw new TestManagementException(FORBIDDEN);
         }
-        if (submissionPersistenceService.hasDocumentForRole(submissionId, role)) {
-            throw new TestManagementException(DOCUMENT_ALREADY_EXISTS);
+        // A role may hold several files (e.g. user and administrator manuals); they are combined for verification.
+        if (role.isCorePipelineRole() && submissionPersistenceService.isReplacementClosed(submissionId)) {
+            throw new TestManagementException(DOCUMENT_SET_LOCKED);
         }
 
         PreparedFile prepared = prepare(file);
@@ -102,8 +106,11 @@ public class SubmissionService {
             String extractedText;
             SubmissionStatus status;
             String failureReason;
+            List<Integer> pageStarts = List.of();
             try (InputStream parserInput = fileStoragePort.load(storedPath)) {
-                extractedText = prepared.parser().parse(prepared.metadata(), parserInput).extractedText();
+                ParsedContent parsed = prepared.parser().parse(prepared.metadata(), parserInput);
+                extractedText = parsed.extractedText();
+                pageStarts = parsed.pageStarts();
                 status = SubmissionStatus.PARSED;
                 failureReason = null;
             } catch (Exception extractionFailure) {
@@ -111,8 +118,10 @@ public class SubmissionService {
                 status = SubmissionStatus.FAILED;
                 failureReason = safeFailureReason(extractionFailure);
             }
-            return submissionPersistenceService.saveDocument(document(
+            SubmittedDocument saved = submissionPersistenceService.saveDocument(document(
                     submissionId, role, prepared, storedPath, extractedText, status, failureReason));
+            submissionPersistenceService.savePageStarts(saved.fileId(), pageStarts);
+            return saved;
         } catch (RuntimeException persistenceFailure) {
             cleanupStoredFile(storedPath, persistenceFailure);
             throw persistenceFailure;
@@ -130,11 +139,38 @@ public class SubmissionService {
         if (!submission.memberId().equals(memberId)) {
             throw new TestManagementException(FORBIDDEN);
         }
-        SubmittedDocument failedDocument = submissionPersistenceService.findDocumentsBySubmissionId(submissionId)
-                .stream()
-                .filter(document -> document.role() == role)
-                .findFirst()
+        // With several files of the role, the role-based endpoint replaces a failed one first.
+        List<SubmittedDocument> ofRole = submissionPersistenceService.findDocumentsBySubmissionId(submissionId)
+                .stream().filter(document -> document.role() == role).toList();
+        SubmittedDocument failedDocument = ofRole.stream().filter(document -> document.status() == SubmissionStatus.FAILED)
+                .findFirst().or(() -> ofRole.stream().findFirst())
                 .orElseThrow(() -> new IllegalArgumentException("No document exists for submission role: " + role));
+        return replaceDocument(submissionId, failedDocument, file);
+    }
+
+    public SubmittedDocument replaceDocument(SubmissionId submissionId, java.util.UUID fileId, MultipartFile file, MemberId memberId) {
+        Submission submission = submissionPersistenceService.findById(submissionId)
+                .orElseThrow(() -> new IllegalArgumentException("Submission not found"));
+        if (!submission.memberId().equals(memberId)) {
+            throw new TestManagementException(FORBIDDEN);
+        }
+        SubmittedDocument current = submissionPersistenceService.findDocumentsBySubmissionId(submissionId).stream()
+                .filter(document -> document.fileId().equals(fileId)).findFirst()
+                .orElseThrow(() -> new TestManagementException(DOCUMENT_NOT_FOUND));
+        return replaceDocument(submissionId, current, file);
+    }
+
+    public SubmittedDocument deleteDocument(SubmissionId submissionId, java.util.UUID fileId, MemberId memberId) {
+        Submission submission = submissionPersistenceService.findById(submissionId)
+                .orElseThrow(() -> new IllegalArgumentException("Submission not found"));
+        if (!submission.memberId().equals(memberId)) {
+            throw new TestManagementException(FORBIDDEN);
+        }
+        return submissionPersistenceService.deleteDocument(submissionId, fileId);
+    }
+
+    private SubmittedDocument replaceDocument(SubmissionId submissionId, SubmittedDocument failedDocument, MultipartFile file) {
+        var role = failedDocument.role();
         // A BLOCKED core set may replace a parsed core document; new roles are replaceable only when FAILED.
         boolean blockedCoreReplacement = role.isCorePipelineRole()
                 && submissionPersistenceService.isAiDeliveryBlocked(submissionId);
@@ -147,8 +183,11 @@ public class SubmissionService {
         String extractedText;
         SubmissionStatus status;
         String failureReason;
+        List<Integer> pageStarts = List.of();
         try (InputStream parserInput = fileStoragePort.load(newStoredPath)) {
-            extractedText = prepared.parser().parse(prepared.metadata(), parserInput).extractedText();
+            ParsedContent parsed = prepared.parser().parse(prepared.metadata(), parserInput);
+            extractedText = parsed.extractedText();
+            pageStarts = parsed.pageStarts();
             status = SubmissionStatus.PARSED;
             failureReason = null;
         } catch (Exception extractionFailure) {
@@ -164,8 +203,9 @@ public class SubmissionService {
             throw replacementFailure;
         }
 
+        // Keep the replaced file's place in the role's upload order.
         SubmittedDocument replacement = document(submissionId, role, prepared, newStoredPath,
-                extractedText, status, failureReason);
+                extractedText, status, failureReason, failedDocument.uploadedAt());
         try {
             submissionPersistenceService.replaceFailedDocument(
                     failedDocument.fileId(), failedDocument.storedPath(), replacement);
@@ -173,6 +213,7 @@ public class SubmissionService {
             cleanupStoredFile(newStoredPath, persistenceFailure);
             throw persistenceFailure;
         }
+        submissionPersistenceService.savePageStarts(replacement.fileId(), pageStarts);
 
         return replacement;
     }
@@ -243,12 +284,25 @@ public class SubmissionService {
             SubmissionStatus status,
             String failureReason
     ) {
+        return document(submissionId, role, prepared, storedPath, extractedText, status, failureReason, Instant.now());
+    }
+
+    private SubmittedDocument document(
+            SubmissionId submissionId,
+            com.autotest.test_management_service.domain.submission.SubmissionType role,
+            PreparedFile prepared,
+            StoredPath storedPath,
+            String extractedText,
+            SubmissionStatus status,
+            String failureReason,
+            Instant uploadedAt
+    ) {
         SubmissionFile submissionFile = SubmissionFile.create(role, prepared.metadata(), prepared.format())
             .assignStoredPath(storedPath);
         return new SubmittedDocument(
             submissionFile.id().value(), submissionId, submissionFile.submissionType(), prepared.fileType(), submissionFile.fileFormat(),
                 prepared.originalFilename(), prepared.contentType(), storedPath,
-                extractedText, status, failureReason, Instant.now());
+                extractedText, status, failureReason, uploadedAt);
     }
 
     private void cleanupStoredFile(StoredPath storedPath, RuntimeException persistenceFailure) {

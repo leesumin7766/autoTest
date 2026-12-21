@@ -70,7 +70,11 @@ public class ManualReviewService {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final HttpClient http=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build();
     /** 참고 자료 또는 검토 대상 한 문서(글자 포함). 글자는 저장하지 않고 시작·이어하기 실행 안에서만 쓴다 */
-    record Doc(SubmissionType role,UUID fileId,String filename,String text) {}
+    /** pageStarts: PDF 쪽이 text 의 몇 번째 글자에서 시작하는지(쪽 개념이 없는 형식은 빈 목록) */
+    record Doc(SubmissionType role,UUID fileId,String filename,String text,List<Integer> pageStarts) {
+        Doc(SubmissionType role,UUID fileId,String filename,String text){this(role,fileId,filename,text,List.of());}
+        Doc{pageStarts=pageStarts==null?List.of():List.copyOf(pageStarts);}
+    }
     /** 입력 묶음: 참고 자료(6종 중 있는 것), 검토 대상(MANUAL 먼저, 다음 PRODUCT_DESCRIPTION), 입력 지문 */
     private record Sources(List<Doc> references,List<Doc> targets,String digest) {
         long chars(){return references.stream().mapToLong(doc->doc.text().length()).sum();}
@@ -121,26 +125,27 @@ public class ManualReviewService {
         catch(Exception e){throw new IllegalStateException(e);}
     }
     /**
-     * 입력 조회: 역할마다 가장 최근의 읽을 수 있는 문서 1건(PARSED·글자 있음). 검토 대상이 없어도 돌려준다(목록이 비어 있을 뿐).
+     * 입력 조회: 읽을 수 있는 문서 전부(PARSED·글자 있음). 한 역할에 파일이 여럿이면(사용자용·관리자용 매뉴얼 등) 모두 쓴다.
+     * 역할 순서, 같은 역할 안에서는 업로드 순서. 검토 대상이 없어도 돌려준다(목록이 비어 있을 뿐).
      * 지문은 규칙 버전·참고 자료(역할·file id·글자 SHA-256)·검토 대상으로 만든다.
      */
     private Sources loadSources(UUID id){
-        var latest=new EnumMap<SubmissionType,SubmittedDocument>(SubmissionType.class);
-        // 업로드 순서(오래된 것 먼저)로 오므로 같은 역할은 뒤에 온 것이 최신이다
+        var byRole=new EnumMap<SubmissionType,List<SubmittedDocument>>(SubmissionType.class);
         for(var document:persistence.findDocumentsBySubmissionId(SubmissionId.of(id))){
             if(document.status()==SubmissionStatus.PARSED&&document.extractedText()!=null&&!document.extractedText().isBlank())
-                latest.put(document.role(),document);
+                byRole.computeIfAbsent(document.role(),role->new ArrayList<>()).add(document);
         }
         var references=new ArrayList<Doc>();
-        for(var document:latest.values())references.add(doc(document));
+        for(var documents:byRole.values())for(var document:documents)references.add(doc(document,List.of()));
+        var pages=persistence.pageStarts(SubmissionId.of(id));
         var targets=new ArrayList<Doc>();
         for(var role:List.of(SubmissionType.MANUAL,SubmissionType.PRODUCT_DESCRIPTION))
-            if(latest.containsKey(role))targets.add(doc(latest.get(role)));
+            for(var document:byRole.getOrDefault(role,List.of()))targets.add(doc(document,pages.getOrDefault(document.fileId(),List.of())));
         return new Sources(references,targets,digest(references,targets));
     }
-    private static Doc doc(SubmittedDocument document){
+    private static Doc doc(SubmittedDocument document,List<Integer> pageStarts){
         String name=document.originalFilename()==null||document.originalFilename().isBlank()?document.role().name():document.originalFilename();
-        return new Doc(document.role(),document.fileId(),name.length()>255?name.substring(0,255):name,document.extractedText());
+        return new Doc(document.role(),document.fileId(),name.length()>255?name.substring(0,255):name,document.extractedText(),pageStarts);
     }
     static String digest(List<Doc> references,List<Doc> targets){
         var text=new StringBuilder("rules=").append(BLOCK_RULES_VERSION).append('\n');
@@ -165,12 +170,87 @@ public class ManualReviewService {
      */
     static List<Block> blocks(List<Doc> targets){
         var out=new ArrayList<Block>();
+        // 같은 역할의 파일이 여럿이면 번호를 이어 매긴다(M-1… 이 파일마다 겹치지 않게). 파일이 하나면 예전과 같다.
+        var numbers=new java.util.HashMap<String,Integer>();
         for(var doc:targets){
             String prefix=doc.role()==SubmissionType.MANUAL?"M-":"P-";
-            int number=0;
-            for(String text:textBlocks(doc.text()))out.add(new Block(doc.role().name(),prefix+(++number),text));
+            for(String text:textBlocks(doc.text()))out.add(new Block(doc.role().name(),prefix+numbers.merge(prefix,1,Integer::sum),text));
         }
         return out;
+    }
+    /** 블록이 들어 있는 파일과 쪽(PDF 만, 모르면 null) */
+    record Location(UUID fileId,String filename,Integer page) {}
+    /**
+     * 블록 위치: blocks() 와 같은 순서·번호로 블록마다 파일과 쪽을 찾는다. 블록 글자는 줄바꿈·공백을 합친 것이므로
+     * 공백을 뺀 글자로 원문에서 찾고(앞에서부터 차례로), 그 위치가 속한 쪽을 쪽 시작 위치로 정한다. 키는 "역할|블록 id".
+     */
+    static Map<String,Location> locations(List<Doc> targets){
+        var out=new HashMap<String,Location>();
+        var numbers=new HashMap<String,Integer>();
+        for(var doc:targets){
+            String prefix=doc.role()==SubmissionType.MANUAL?"M-":"P-";
+            String text=doc.text();
+            var flat=new StringBuilder();int[] origin=new int[text.length()];
+            for(int i=0;i<text.length();i++)if(!Character.isWhitespace(text.charAt(i))){origin[flat.length()]=i;flat.append(text.charAt(i));}
+            int cursor=0;
+            for(String block:textBlocks(text)){
+                String id=prefix+numbers.merge(prefix,1,Integer::sum);
+                String key=block.replaceAll("\\s+","");
+                String probe=key.substring(0,Math.min(40,key.length()));
+                int found=probe.isEmpty()?-1:flat.indexOf(probe,cursor);
+                Integer page=null;
+                if(found>=0){cursor=found+1;page=pageOf(doc.pageStarts(),origin[found]);}
+                out.put(doc.role().name()+"|"+id,new Location(doc.fileId(),doc.filename(),page));
+            }
+        }
+        return out;
+    }
+    static Integer pageOf(List<Integer> starts,int offset){
+        if(starts==null||starts.isEmpty())return null;
+        int page=1;
+        for(int i=0;i<starts.size();i++)if(starts.get(i)<=offset)page=i+1;else break;
+        return page;
+    }
+    /** 인용이 든 검토 대상 파일과 쪽(공백 무시). 같은 종류 파일이 하나뿐이면 표시할 필요가 없어 null */
+    static Location quoted(List<Doc> targets,String role,String quote){
+        var files=targets.stream().filter(doc->doc.role().name().equals(role)).toList();
+        String probe=quote.replaceAll("\\s+","");
+        if(files.size()<2||probe.isEmpty())return null;
+        for(var doc:files){
+            String text=doc.text();
+            var flat=new StringBuilder();int[] origin=new int[text.length()];
+            for(int i=0;i<text.length();i++)if(!Character.isWhitespace(text.charAt(i))){origin[flat.length()]=i;flat.append(text.charAt(i));}
+            int found=flat.indexOf(probe);
+            if(found>=0)return new Location(doc.fileId(),doc.filename(),pageOf(doc.pageStarts(),origin[found]));
+        }
+        return null;
+    }
+    private static final java.util.regex.Pattern TARGET=java.util.regex.Pattern.compile("^\\[(사용자취급설명서|제품설명서) ([MP]-\\d+)\\]$");
+    /**
+     * 후보의 문서 근거에 파일 이름(filename)과 쪽(filePage)을 붙이고, 결함 대상 "[사용자취급설명서 M-12]" 을
+     * "[사용자취급설명서 M-12 · 관리자 매뉴얼.pdf 3쪽]" 으로 바꾼다. id·matchKey 를 정한 뒤에 붙이므로 이전 판정 연결은 그대로다.
+     */
+    static void locate(ObjectNode candidate,Map<String,Location> where,List<Doc> files){
+        for(var entry:candidate.path("evidence").path("document")){
+            if(!(entry instanceof ObjectNode item))continue;
+            // 참고 자료 인용(blockId 없음)이 검토 대상 종류면(매뉴얼 간 불일치의 다른 쪽) 인용이 든 파일을 찾는다
+            var location=item.hasNonNull("blockId")?where.get(item.path("role").asText("")+"|"+item.path("blockId").asText(""))
+                :quoted(files,item.path("role").asText(""),item.path("quote").asText(""));
+            if(location==null)continue;
+            item.put("filename",location.filename());
+            if(location.page()!=null)item.put("filePage",location.page());
+        }
+        if(candidate.path("targets") instanceof ArrayNode targets){
+            for(int i=0;i<targets.size();i++){
+                var matcher=TARGET.matcher(targets.get(i).asText(""));
+                if(!matcher.matches())continue;
+                String role=matcher.group(1).equals("제품설명서")?"PRODUCT_DESCRIPTION":"MANUAL";
+                var location=where.get(role+"|"+matcher.group(2));
+                if(location==null)continue;
+                targets.set(i,JsonNodeFactory.instance.textNode("["+matcher.group(1)+" "+matcher.group(2)+" · "+location.filename()
+                    +(location.page()==null?"":" "+location.page()+"쪽")+"]"));
+            }
+        }
     }
     static List<String> textBlocks(String text){
         String normal=text.replace("\r\n","\n").replace('\r','\n');
@@ -740,6 +820,20 @@ public class ManualReviewService {
         }catch(java.io.IOException failure){throw new IllegalStateException("Cannot load document checklist",failure);}
     }
     private static String cut(String value,int max){return value.length()>max?value.substring(0,max):value;}
+    private static java.util.Map<SubmissionType,List<Doc>> byRole(List<Doc> docs){
+        var out=new java.util.LinkedHashMap<SubmissionType,List<Doc>>();
+        for(var doc:docs)out.computeIfAbsent(doc.role(),role->new ArrayList<>()).add(doc);
+        return out;
+    }
+    private static String filenames(List<Doc> group){return cut(String.join(" · ",group.stream().map(Doc::filename).toList()),255);}
+    private static String joined(List<Doc> group){
+        var text=new StringBuilder();
+        for(int i=0;i<group.size();i++){
+            if(i>0)text.append("\n\n");
+            text.append(RoleDocuments.header(i+1,group.size(),group.get(i).filename())).append('\n').append(group.get(i).text());
+        }
+        return text.toString();
+    }
     /** 검토 대상이 없는 역할의 체크리스트 항목: Claude 에 보내지 않고 '문서 없음'으로 표시한다(제공 여부는 시험자가 판단) */
     private ArrayNode missingTargetChecklist(Input in){
         var present=new HashSet<String>();for(var doc:in.sources().targets())present.add(doc.role().name());
@@ -756,13 +850,16 @@ public class ManualReviewService {
     private ObjectNode claudeBody(Input in,Review review,List<String> checks,List<Block> blocks,ArrayNode previous){
         var body=mapper.createObjectNode().put("jobId",in.job().toString()).put("attempt",in.attempt());
         body.set("checks",mapper.valueToTree(checks));
+        // 검토 서비스는 역할마다 한 건을 받는다. 같은 역할의 파일이 여럿이면 이름은 ' · '로, 참고 글자는 파일 머리글을 붙여 잇는다.
         var references=body.putArray("references");
-        for(var doc:in.sources().references())references.addObject().put("role",doc.role().name()).put("filename",doc.filename()).put("text",doc.text());
+        for(var group:byRole(in.sources().references()).values())references.addObject().put("role",group.getFirst().role().name())
+            .put("filename",filenames(group)).put("text",group.size()==1?group.getFirst().text():joined(group));
         var targets=body.putArray("targets");
-        for(var doc:in.sources().targets()){
-            var item=targets.addObject().put("role",doc.role().name()).put("filename",doc.filename());
+        for(var group:byRole(in.sources().targets()).values()){
+            String role=group.getFirst().role().name();
+            var item=targets.addObject().put("role",role).put("filename",filenames(group));
             var list=item.putArray("blocks");
-            for(var block:blocks)if(block.role().equals(doc.role().name()))list.addObject().put("blockId",block.blockId()).put("text",block.text());
+            for(var block:blocks)if(block.role().equals(role))list.addObject().put("blockId",block.blockId()).put("text",block.text());
         }
         body.set("context",context(review,checks,previous));
         if(checks.contains("CHECKLIST"))body.set("checklist",checklistItems(mapper));
@@ -842,9 +939,11 @@ public class ManualReviewService {
         // 같은 후보의 이전 판정(다른 작업). 표시만 하고 판정을 옮기지는 않는다. 결과는 이 시점의 기준으로 고정된다
         var prior=priorDecisions(review.submission(),in.job());
         var list=mapper.createArrayNode();
+        var where=locations(in.sources().targets());
         for(var candidate:unique.values()){
             String key=matchKey(candidate);
             candidate.put("matchKey",key);
+            locate(candidate,where,in.sources().targets());
             var previous=prior.get(key);
             if(previous!=null)candidate.set("previousDecision",previous.asPreviousDecision(mapper));
             list.add(candidate);

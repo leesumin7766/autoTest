@@ -165,4 +165,39 @@ class RegressionIntegrationTest {
             assertNotNull(foreign);
         }finally{cleanup(submission);}
     }
+
+    @Test void eachManualFileKeepsItsOwnEditions()throws Exception{
+        // 매뉴얼이 사용자용·관리자용 두 파일이면 패치 판을 파일마다 센다(2판·3판…), 이전 판도 같은 파일에서 찾는다
+        var submission=submission(98703,"사용자 매뉴얼\n\n로그인 화면입니다.");
+        UUID admin=UUID.randomUUID();
+        jdbc.update("INSERT INTO submission_files(file_id,submission_id,role,file_type,file_format,original_filename,mime_type,stored_path,extracted_text,status,uploaded_at) VALUES(?,?,'MANUAL','PDF','PDF','admin-v1.txt','text/plain','local:fixture',?,'PARSED',now()+interval '1 minute')",
+            admin,submission,"관리자 매뉴얼\n\n사용자 관리 화면입니다.");
+        try{
+            jdbc.update("INSERT INTO regression_defects(submission_id,defect_id,member_id,target,document_quote,latest_round,vendor_status) VALUES(?,'D-1',98703,'MANUAL','화면',2,'FIXED')",submission);
+            var which=assertThrows(ProductDescriptionException.class,()->service.uploadArtifact(submission,98703,txt("x.txt","x"),"MANUAL"));
+            assertEquals("REGRESSION_SOURCE_REQUIRED",which.code());
+            var foreign=assertThrows(ProductDescriptionException.class,()->service.uploadArtifact(submission,98703,txt("x.txt","x"),"MANUAL",UUID.randomUUID()));
+            assertEquals("REGRESSION_SOURCE_INVALID",foreign.code());
+            assertEquals(2,service.view(submission,98703).path("sourceFiles").size());
+
+            service.uploadArtifact(submission,98703,txt("admin-v2.txt","관리자 매뉴얼\n\n사용자 관리 화면."),"MANUAL",admin);
+            await(()->service.view(submission,98703).path("checks").path(0).path("status").asText().equals("COMPLETED"));
+            assertEquals("1판(01 자료) admin-v1.txt",service.view(submission,98703).path("checks").get(0).path("previousLabel").asText());
+            assertEquals("관리자 매뉴얼",checkBodies.get(0).path("oldBlocks").get(0).path("text").asText());
+
+            UUID user=jdbc.queryForObject("SELECT file_id FROM submission_files WHERE submission_id=? AND original_filename='manual-v1.txt'",UUID.class,submission);
+            service.uploadArtifact(submission,98703,txt("user-v2.txt","사용자 매뉴얼\n\n로그인 화면."),"MANUAL",user);
+            await(()->service.view(submission,98703).path("checks").path(0).path("status").asText().equals("COMPLETED")&&service.view(submission,98703).path("checks").size()==2);
+            var latest=service.view(submission,98703).path("checks").get(0);
+            assertEquals(List.of(2,"1판(01 자료) manual-v1.txt"),List.of(latest.path("version").asInt(),latest.path("previousLabel").asText()));
+
+            service.uploadArtifact(submission,98703,txt("admin-v3.txt","관리자 매뉴얼\n\n사용자 관리 화면입니다."),"MANUAL",admin);
+            await(()->service.view(submission,98703).path("checks").size()==3&&service.view(submission,98703).path("checks").path(0).path("status").asText().equals("COMPLETED"));
+            latest=service.view(submission,98703).path("checks").get(0);
+            assertEquals(List.of(3,"2판 admin-v2.txt"),List.of(latest.path("version").asInt(),latest.path("previousLabel").asText()));
+            var editions=new java.util.ArrayList<String>();
+            for(var a:service.view(submission,98703).path("artifacts"))editions.add(a.path("sourceFilename").asText()+":"+a.path("version").asInt());
+            assertEquals(List.of("manual-v1.txt:2","admin-v1.txt:2","admin-v1.txt:3"),editions);
+        }finally{cleanup(submission);}
+    }
 }

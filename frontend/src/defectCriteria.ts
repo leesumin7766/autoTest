@@ -26,6 +26,7 @@ export const criterionNames: Record<string, string> = {
   'D-CON-03': '용어 일관성 미흡',
   'D-CON-04': '언어 일관성 미흡',
   'D-CON-05': '검토 대상과 참고 자료 불일치',
+  'D-CON-07': '매뉴얼 간 불일치',
   'D-CON-06': '제품 식별 정보 미제공·오표시',
   'D-UI-01': '도움말 미제공',
   'D-UI-02': '안내메시지 미제공',
@@ -60,7 +61,7 @@ export function criterionGroup(item: { type?: string; criterionId?: string }): C
   if (id === 'D-DOC-19') return 'EOL'
   if (id === 'CHECKLIST') return 'CHECKLIST'
   if (typoIds.has(id)) return 'TYPO'
-  if (id === 'D-CON-05') return 'REFERENCE_DIFF'
+  if (id === 'D-CON-05' || id === 'D-CON-07') return 'REFERENCE_DIFF'
   if (id === 'D-FN-01') return 'EXECUTION'
   if (menuIds.has(id) || /^D-UI-\d\d$/.test(id)) return 'MENU'
   if (/^D-DOC-(0[1-9]|1[0-5])$/.test(id)) return 'CONTENT'

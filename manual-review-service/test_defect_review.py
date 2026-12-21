@@ -166,14 +166,14 @@ class SchemaTest(unittest.TestCase):
         self.assertNotIn('D-DOC-19', dr._criteria_ids())
         enum = dr.SCHEMA['properties']['candidates']['items']['properties']['criterionId']['enum']
         self.assertNotIn('D-DOC-19', enum)
-        self.assertEqual(35, len(dr._criteria_ids()))  # 34 criteria in sections 4.1~4.3 plus OTHER
+        self.assertEqual(36, len(dr._criteria_ids()))  # 35 criteria in sections 4.1~4.3 plus OTHER
 
 
 class CriteriaTest(unittest.TestCase):
     def test_scope_follows_the_checks(self):
         self.assertEqual(['D-DOC-16', 'D-CON-02', 'D-CON-03', 'D-CON-04', 'OTHER'], dr.criteria_scope(['TYPO']))
         self.assertEqual(['D-UI-09', 'D-FN-01', 'OTHER'], dr.criteria_scope(['DOC_EXECUTION']))
-        self.assertEqual(['D-CON-05', 'OTHER'], dr.criteria_scope(['DOC_REFERENCE']))
+        self.assertEqual(['D-CON-05', 'D-CON-07', 'OTHER'], dr.criteria_scope(['DOC_REFERENCE']))
         self.assertNotIn('D-CON-05', dr.criteria_scope(['DOC_CONTENT']))
 
 
@@ -212,6 +212,29 @@ class GroundingTest(unittest.TestCase):
         # D-CON-05 는 참고 자료 인용과 검토 대상 인용이 둘 다 남아야 한다(기준 v2 "양쪽 인용 필수")
         self.assertEqual([], candidates)
         self.assertEqual('REFERENCE_EVIDENCE_REQUIRED', unverified[0]['reason'])
+
+    def test_two_manual_files_that_disagree_are_a_between_manuals_candidate(self):
+        # 매뉴얼이 두 파일이면 참고 자료 본문에 [파일 i/n] 머리글이 있고, 다른 파일 인용이 반대쪽 근거가 된다
+        other = '관리자 매뉴얼: 운영체제 Windows 11 지원'
+        refs = dict(REFS, MANUAL='[파일 1/2: user.pdf]\n' + MANUAL_REFERENCE_TEXT + '\n\n[파일 2/2: admin.pdf]\n' + other)
+        raw = candidate(criterionId='D-CON-07', documentEvidence=[
+            {'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro 지원'},
+            {'role': 'MANUAL', 'blockId': None, 'quote': '운영체제 Windows 11 지원'},
+        ])
+        scope = dr.criteria_scope(('DOC_REFERENCE',))
+        candidates, unverified = dr.verify_chunk({'candidates': [raw]}, CHUNK, refs, CONTEXT, scope)
+        self.assertEqual([], unverified)
+        self.assertEqual('D-CON-07', candidates[0]['criterionId'])
+        # 같은 블록을 다시 인용한 것은 다른 파일 근거가 아니다
+        same = candidate(criterionId='D-CON-07', documentEvidence=[
+            {'role': 'MANUAL', 'blockId': 'M-1', 'quote': 'Windows 10 Pro 지원'},
+            {'role': 'MANUAL', 'blockId': None, 'quote': 'Windows 10 Pro 지원'},
+        ])
+        candidates, unverified = dr.verify_chunk({'candidates': [same]}, CHUNK, refs, CONTEXT, scope)
+        self.assertEqual('REFERENCE_EVIDENCE_REQUIRED', unverified[0]['reason'])
+        # 매뉴얼이 한 파일이면 매뉴얼 간 불일치는 낼 수 없다
+        candidates, unverified = verify([raw], checks=('DOC_REFERENCE',))
+        self.assertEqual([], candidates)
 
     def test_mismatch_needs_reference_and_target_evidence(self):
         only_target = candidate(criterionId='D-CON-05')

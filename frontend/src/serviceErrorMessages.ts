@@ -96,6 +96,8 @@ export const serviceErrorMessages: Record<string, string> = {
   "DOCUMENTS_NOT_READY": "세 문서가 모두 정상 파싱된 뒤에 생성할 수 있습니다.",
   "DOCUMENT_ALREADY_EXISTS": "해당 종류의 문서가 이미 등록되어 있습니다.",
   "DOCUMENT_REPLACE_NOT_ALLOWED": "교체 가능한 문서 상태인지 확인해 주세요.",
+  "DOCUMENT_SET_LOCKED": "문서 검증이 시작된 뒤에는 기능리스트·매뉴얼·시험합의서 파일을 추가하거나 지울 수 없습니다. 새 문서 세트를 만들어 주세요.",
+  "DOCUMENT_NOT_FOUND": "문서 파일을 찾을 수 없습니다.",
   "DOCUMENT_VERSION_MISMATCH": "검증된 문서와 현재 문서가 일치하지 않습니다. 문서를 다시 검증해 주세요.",
   "EXECUTION_ALREADY_WAITING": "진행 중인 실행을 먼저 중단하세요.",
   "EXECUTION_BROWSER_BUSY": "화면 수집 또는 다른 시험이 브라우저를 사용 중입니다. 해당 작업 종료 후 시작하세요.",

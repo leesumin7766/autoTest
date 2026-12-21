@@ -112,14 +112,8 @@ public class TcGenerationService {
         authorize(id, memberId);
         var submission = submissions.findById(SubmissionId.of(id)).orElseThrow();
         var docs = submissions.deliveryDocuments(submissions.findDocumentsBySubmissionId(SubmissionId.of(id)));
-        var roles = docs.stream().map(d -> d.role()).collect(java.util.stream.Collectors.toSet());
-        if (docs.size() < 2 || docs.size() > 3 || roles.size() != docs.size()
-                || !roles.containsAll(java.util.Set.of(
-                    com.autotest.test_management_service.domain.submission.SubmissionType.FUNCTION_LIST,
-                    com.autotest.test_management_service.domain.submission.SubmissionType.MANUAL))
-                || docs.stream().anyMatch(d -> d.status() != SubmissionStatus.PARSED
-                    || d.extractedText() == null || d.extractedText().isBlank())) {
-            throw error(HttpStatus.CONFLICT, "DOCUMENTS_NOT_READY", "기능리스트와 매뉴얼이 정상 파싱되어야 합니다.");
+        if (!com.autotest.test_management_service.application.service.SubmissionPersistenceService.isCompleteDeliverySet(docs)) {
+            throw error(HttpStatus.CONFLICT, "DOCUMENTS_NOT_READY", "매뉴얼이 등록되고 등록한 문서가 모두 정상 파싱되어야 합니다.");
         }
         var verdict = verdicts.findDeliveryVerdict(id).orElse(null);
         if (verdict == null || !"DELIVERED".equals(verdict.status())) {

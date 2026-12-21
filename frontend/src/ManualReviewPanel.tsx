@@ -239,11 +239,11 @@ export function ManualReviewPanel({ targets, references, onDocuments, onCrawl, s
         <h2>검토 대상</h2>
         <ul className="manual-review-target-list">
           {(['MANUAL', 'PRODUCT_DESCRIPTION'] as const).map(role => {
-            const document = targets.find(item => item.role === role)
+            const files = targets.filter(item => item.role === role)
             return <li key={role}>
               <strong>{roleLabels[role]}</strong>
-              {document
-                ? <><span>{document.originalFilename}</span> <small>{document.format.toUpperCase()} · {statusLabel(document.status)}</small></>
+              {files.length
+                ? files.map(document => <span key={document.fileId}><span>{document.originalFilename}</span> <small>{document.format.toUpperCase()} · {statusLabel(document.status)}</small> </span>)
                 : <small>등록 안 됨</small>}
             </li>
           })}

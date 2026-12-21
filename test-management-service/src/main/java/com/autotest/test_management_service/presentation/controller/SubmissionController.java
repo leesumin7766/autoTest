@@ -41,6 +41,7 @@ public class SubmissionController {
             @RequestParam("productId") Long productId,
             @RequestParam(value = "workspaceName", required = false) String workspaceName,
                 @RequestParam(value = "role", required = false) com.autotest.test_management_service.domain.submission.SubmissionType role,
+            @RequestParam(value = "deliver", defaultValue = "true") boolean deliver,
             @RequestHeader("X-Member-Id") Long memberId
     ) {
         String name=workspaceName==null?null:com.autotest.test_management_service.application.service.SubmissionWorkspaceService.validName(workspaceName);
@@ -51,7 +52,10 @@ public class SubmissionController {
                 new ProductId(productId)
         );
         workspaces.update(submission.submissionId().value(),memberId,name==null?"시험 작업 "+submission.submissionId().value().toString().substring(0,8):name,"documents");
-        AiDocumentDeliveryService.DeliveryResult delivery = aiDocumentDeliveryService.deliverIfReady(submission.submissionId());
+        // deliver=false: the screen uploads several files first and starts verification once at the end.
+        AiDocumentDeliveryService.DeliveryResult delivery = deliver
+                ? aiDocumentDeliveryService.deliverIfReady(submission.submissionId())
+                : aiDocumentDeliveryService.getStatus(submission.submissionId().value());
         return ResponseEntity.ok(SubmissionResponse.from(
             submission,
             submissionService.findDocumentsBySubmissionId(submission.submissionId()),
@@ -63,13 +67,67 @@ public class SubmissionController {
             @PathVariable UUID id,
             @RequestPart("file") MultipartFile file,
             @RequestParam("role") com.autotest.test_management_service.domain.submission.SubmissionType role,
+            @RequestParam(value = "deliver", defaultValue = "true") boolean deliver,
             @RequestHeader("X-Member-Id") Long memberId
         ) {
         SubmissionId submissionId = SubmissionId.of(id);
         SubmittedDocument document = submissionService.uploadAdditional(
             submissionId, file, role, new MemberId(memberId));
-        return ResponseEntity.ok(UploadedDocumentResponse.from(
-            document, aiDocumentDeliveryService.deliverIfReady(submissionId)));
+        return ResponseEntity.ok(UploadedDocumentResponse.from(document, delivery(id, deliver)));
+    }
+
+    /** Replaces one file of a role that holds several. Same rules as the role-based replacement. */
+    @PostMapping(path = "/{id}/documents/{fileId}/replace", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<UploadedDocumentResponse> replaceDocument(
+            @PathVariable UUID id,
+            @PathVariable UUID fileId,
+            @RequestPart("file") MultipartFile file,
+            @RequestParam(value = "deliver", defaultValue = "true") boolean deliver,
+            @RequestHeader("X-Member-Id") Long memberId
+    ) {
+        SubmissionId submissionId = SubmissionId.of(id);
+        SubmittedDocument current = owned(id, memberId).stream().filter(document -> document.fileId().equals(fileId)).findFirst()
+                .orElseThrow(() -> new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.RESOURCE_NOT_FOUND));
+        if (current.role().isCorePipelineRole() && deliveryClosed(id)) {
+            throw new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.STATE_CONFLICT);
+        }
+        SubmittedDocument document = submissionService.replaceDocument(submissionId, fileId, file, new MemberId(memberId));
+        return ResponseEntity.ok(UploadedDocumentResponse.from(document, delivery(id, deliver)));
+    }
+
+    /** Removes one uploaded file; a core file only before verification starts. */
+    @org.springframework.web.bind.annotation.DeleteMapping("/{id}/documents/{fileId}")
+    public ResponseEntity<SubmissionResponse> deleteDocument(
+            @PathVariable UUID id,
+            @PathVariable UUID fileId,
+            @RequestHeader("X-Member-Id") Long memberId
+    ) {
+        owned(id, memberId);
+        SubmissionId submissionId = SubmissionId.of(id);
+        submissionService.deleteDocument(submissionId, fileId, new MemberId(memberId));
+        Submission submission = submissionService.findById(submissionId).orElseThrow();
+        return ResponseEntity.ok(SubmissionResponse.from(submission,
+                submissionService.findDocumentsBySubmissionId(submissionId), aiDocumentDeliveryService.getStatus(id)));
+    }
+
+    private List<SubmittedDocument> owned(UUID id, Long memberId) {
+        Submission submission = submissionService.findById(SubmissionId.of(id))
+                .orElseThrow(() -> new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.RESOURCE_NOT_FOUND));
+        if (!submission.memberId().equals(new MemberId(memberId))) {
+            throw new com.autotest.common_lib.exception.CommonException(com.autotest.common_lib.exception.CommonErrorCode.ACCESS_DENIED);
+        }
+        return submissionService.findDocumentsBySubmissionId(submission.submissionId());
+    }
+
+    private AiDocumentDeliveryService.DeliveryResult delivery(UUID id, boolean deliver) {
+        return deliver ? aiDocumentDeliveryService.deliverIfReady(SubmissionId.of(id)) : aiDocumentDeliveryService.getStatus(id);
+    }
+
+    private boolean deliveryClosed(UUID id) {
+        AiDocumentDeliveryService.DeliveryResult delivery = aiDocumentDeliveryService.getStatus(id);
+        return "PENDING".equals(delivery.status()) || "DELIVERED".equals(delivery.status())
+                || (delivery.attempts() > 0 && !"BLOCKED".equals(delivery.status())
+                    && !"NOT_READY".equals(delivery.status()));
     }
 
     @PostMapping(path = "/{id}/files/{role}/replace", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -77,6 +135,7 @@ public class SubmissionController {
             @PathVariable UUID id,
             @PathVariable com.autotest.test_management_service.domain.submission.SubmissionType role,
             @RequestPart("file") MultipartFile file,
+            @RequestParam(value = "deliver", defaultValue = "true") boolean deliver,
             @RequestHeader("X-Member-Id") Long memberId
     ) {
         SubmissionId submissionId = SubmissionId.of(id);
@@ -97,8 +156,7 @@ public class SubmissionController {
         }
         SubmittedDocument document = submissionService.replaceFailedDocument(
                 submissionId, file, role, new MemberId(memberId));
-        return ResponseEntity.ok(UploadedDocumentResponse.from(
-                document, aiDocumentDeliveryService.deliverIfReady(submissionId)));
+        return ResponseEntity.ok(UploadedDocumentResponse.from(document, delivery(id, deliver)));
     }
 
     @GetMapping("/{id}")

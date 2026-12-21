@@ -219,8 +219,9 @@ public class ProductDescriptionService {
 
     /** The server decides eligibility from stored state only; nothing the client sends is trusted. */
     private Verified verify(Submission submission) {
-        List<SubmittedDocument> documents = submissions.findDocumentsBySubmissionId(submission.submissionId()).stream()
-                .filter(document -> document.role().isCorePipelineRole()).toList();
+        List<SubmittedDocument> documents = com.autotest.test_management_service.application.service.RoleDocuments.combine(
+                submissions.findDocumentsBySubmissionId(submission.submissionId()).stream()
+                .filter(document -> document.role().isCorePipelineRole()).toList());
         EnumSet<SubmissionType> roles = EnumSet.noneOf(SubmissionType.class);
         boolean ready = documents.size() == 3;
         for (SubmittedDocument document : documents) {

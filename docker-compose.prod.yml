@@ -146,7 +146,7 @@ services:
     image: ollama/ollama@sha256:1bef639749741b375e9a1eb2c1346fb57ce52f5432de1f74846e44ccc18e1687
     ports: !reset []
     restart: unless-stopped
-    # qwen3.8:27b(약 17GB)를 CPU로 실행한다.
+    # gemma4:26b-a4b-it-qat(약 16GB, 활성 4B MoE)를 CPU로 실행한다. 호스트 Docker 메모리 28GB 이상 권장(.wslconfig memory=28GB).
     mem_limit: 20g
 
   # 필요한 모델이 볼륨에 없을 때만 한 번 받는다. 이미 있으면 바로 끝난다.
@@ -157,7 +157,7 @@ services:
     restart: "no"
     environment:
       OLLAMA_HOST: http://ollama:11434
-      OLLAMA_MODELS: ${OLLAMA_MODELS-qwen3.8:27b}
+      OLLAMA_MODELS: ${OLLAMA_MODELS-gemma4:26b-a4b-it-qat}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |

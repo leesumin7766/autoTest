@@ -35,15 +35,29 @@ public final class PdfFileParser implements FileParser {
                     throw new DocumentParsingException("Encrypted PDF document cannot be parsed");
                 }
 
-                PDFTextStripper stripper = new PDFTextStripper();
+                // Same output as getText(); it also notes where each page starts so review findings can name the page.
+                java.util.List<Integer> rawStarts = new java.util.ArrayList<>();
+                java.io.StringWriter buffer = new java.io.StringWriter();
+                PDFTextStripper stripper = new PDFTextStripper() {
+                    @Override
+                    protected void startPage(org.apache.pdfbox.pdmodel.PDPage page) throws IOException {
+                        rawStarts.add(buffer.getBuffer().length());
+                        super.startPage(page);
+                    }
+                };
                 stripper.setSortByPosition(true);
-                String extractedText = stripper.getText(document).trim();
+                stripper.writeText(document, buffer);
+                String raw = buffer.toString();
+                String extractedText = raw.trim();
 
                 if (extractedText.isBlank()) {
                     throw new DocumentParsingException("텍스트를 추출할 수 없음/OCR 필요");
                 }
 
-                return new ParsedContent(metadata, FileFormat.PDF, extractedText, bytes.length);
+                int leading = raw.indexOf(extractedText);
+                java.util.List<Integer> pageStarts = rawStarts.stream()
+                        .map(start -> Math.max(0, Math.min(extractedText.length(), start - leading))).toList();
+                return new ParsedContent(metadata, FileFormat.PDF, extractedText, bytes.length, pageStarts);
             } catch (InvalidPasswordException e) {
                 throw new DocumentParsingException("Encrypted PDF document cannot be parsed", e);
             }

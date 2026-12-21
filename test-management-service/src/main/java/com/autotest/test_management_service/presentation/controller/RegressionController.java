@@ -30,8 +30,9 @@ public class RegressionController {
     }
     @PostMapping(value="/artifacts",consumes="multipart/form-data")
     public ResponseEntity<?> uploadArtifact(@PathVariable UUID id,@RequestHeader("X-Member-Id")long member,
-            @RequestParam("file")MultipartFile file,@RequestParam("role")String role){
-        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(service.uploadArtifact(id,member,file,role));
+            @RequestParam("file")MultipartFile file,@RequestParam("role")String role,
+            @RequestParam(value="sourceFileId",required=false)UUID sourceFileId){
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(service.uploadArtifact(id,member,file,role,sourceFileId));
     }
     @PostMapping("/artifacts/{artifact}/checks")
     public ResponseEntity<?> recheck(@PathVariable UUID id,@PathVariable UUID artifact,@RequestHeader("X-Member-Id")long member){

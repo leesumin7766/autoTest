@@ -57,13 +57,10 @@ class DocumentIntake(BaseModel):
 
     @model_validator(mode="after")
     def validate_documents(self):
-        required_roles = {"FUNCTION_LIST", "MANUAL"}
+        # Manual only is required. Several files of a role arrive already combined into one document.
         roles = [document.role for document in self.documents]
-        if not required_roles.issubset(roles) or len(roles) != len(set(roles)) \
-                or set(roles) - required_roles - {"AGREEMENT"}:
-            raise ValueError("Function list and manual are required; agreement is optional")
-        if len(roles) not in (2, 3):
-            raise ValueError("Two or three documents are required")
+        if "MANUAL" not in roles or len(roles) != len(set(roles)):
+            raise ValueError("A manual is required; function list and agreement are optional, one document per role")
         if any(not document.extractedText.strip() for document in self.documents):
             raise ValueError("Extracted text must not be empty")
         return self

@@ -4,7 +4,7 @@
 
 ## 1. 배경
 
-현재 계획 모델은 Ollama `qwen3.8:27b`이며 GPU 없이 CPU로 실행된다.
+현재 계획 모델은 Ollama `gemma4:26b-a4b-it-qat`(2026-12-11 교체, `docs/LOCAL_LLM_CLOSED_NETWORK.md`)이며 GPU 없이 CPU로 실행된다.
 
 - 첫 응답의 모델 로딩만 약 90초이고, 계획 1회의 대기 한도를 300초까지 늘렸다.
 - 실제 NeoFlow 조회 TC 2건은 각각 약 128초가 걸렸고 둘 다 `INSUFFICIENT .51`, 미판정이었다.

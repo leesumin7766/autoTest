@@ -24,6 +24,8 @@ public class TestExecutionWorker {
     private final JdbcTemplate jdbc; private final ObjectMapper mapper;
     private final TestExecutionService executions; private final PlaywrightSetupService setups; private final PlaywrightCredentialCipher cipher;
     private final String aiUrl,token;
+    /** Wait for one feature (all its TCs) on ai-service. 18 minutes suits Claude/GPU; a CPU-only local model needs far longer. */
+    @Value("${EXECUTION_FEATURE_TIMEOUT_MINUTES:18}") private long featureTimeoutMinutes=18;
     private final HttpClient http=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build();
     private final AtomicBoolean busy=new AtomicBoolean();
     private final ExecutorService executor=Executors.newSingleThreadExecutor(r->{var t=new Thread(r,"tc-execution-worker");t.setDaemon(true);return t;});
@@ -135,7 +137,7 @@ public class TestExecutionWorker {
                 snapshot.put("currentCaseId",selectedCase.path("id").asText()).put("caseStartedAt",java.time.Instant.now().toString());
                 snapshot.putObject("progress").put("stage",selectedCase.path("executionPlan").path("selection").path("exclusionCandidate").asBoolean()?"SELECTING":"CONNECTING");
                 snapshot.put("currentFeatureId",group.path("featureId").asText());save(run,attempt,snapshot,"RUNNING");
-                var request=HttpRequest.newBuilder(URI.create(aiUrl+"/api/v1/test-executions/feature")).timeout(Duration.ofMinutes(18)).header("Content-Type","application/json").header("X-Internal-Token",token).POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
+                var request=HttpRequest.newBuilder(URI.create(aiUrl+"/api/v1/test-executions/feature")).timeout(Duration.ofMinutes(featureTimeoutMinutes)).header("Content-Type","application/json").header("X-Internal-Token",token).POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
                 var response=http.send(request,HttpResponse.BodyHandlers.ofString());
                 if(!active(run,attempt))return;
                 if(response.statusCode()!=200){

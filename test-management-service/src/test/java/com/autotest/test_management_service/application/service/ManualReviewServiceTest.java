@@ -75,4 +75,43 @@ class ManualReviewServiceTest {
         assertNotEquals(before, ManualReviewService.digest(refs, changed));
         assertEquals(before, ManualReviewService.digest(refs, targets));
     }
+
+    @Test
+    void twoManualsGetBlockIdsThatDoNotRepeat() {
+        var targets = List.of(
+            new ManualReviewService.Doc(SubmissionType.MANUAL, UUID.randomUUID(), "user.pdf", "사용자 매뉴얼 첫 문단입니다.\n\n두 번째 문단입니다."),
+            new ManualReviewService.Doc(SubmissionType.MANUAL, UUID.randomUUID(), "admin.pdf", "관리자 매뉴얼 문단입니다."));
+        var ids = ManualReviewService.blocks(targets).stream().map(ManualReviewService.Block::blockId).toList();
+        org.junit.jupiter.api.Assertions.assertEquals(ids.size(), new java.util.HashSet<>(ids).size());
+        org.junit.jupiter.api.Assertions.assertEquals("M-1", ids.getFirst());
+    }
+
+    @Test
+    void candidatesNameTheManualFileAndPageWithoutChangingTheirId() throws Exception {
+        // 두 번째 파일(관리자 매뉴얼)의 둘째 쪽 블록: 근거와 결함 대상에 "파일 이름 n쪽" 이 붙는다
+        String admin = "관리자 매뉴얼 개요입니다.\n\n사용자 관리 메뉴에서\n계정을 추가합니다.";
+        var targets = List.of(
+            new ManualReviewService.Doc(SubmissionType.MANUAL, UUID.randomUUID(), "user.pdf", "사용자 매뉴얼 첫 문단입니다."),
+            new ManualReviewService.Doc(SubmissionType.MANUAL, UUID.randomUUID(), "admin.pdf", admin, List.of(0, admin.indexOf("사용자 관리"))));
+        var where = ManualReviewService.locations(targets);
+        assertEquals("admin.pdf", where.get("MANUAL|M-3").filename());
+        assertEquals(2, where.get("MANUAL|M-3").page());
+        assertEquals(1, where.get("MANUAL|M-2").page());
+        assertNull(where.get("MANUAL|M-1").page());
+
+        var mapper = new ObjectMapper();
+        var candidate = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree("""
+            {"id":"c-1","matchKey":"k","targets":["[사용자취급설명서 M-3]","[프로그램>사용자 관리]"],
+             "evidence":{"document":[{"role":"MANUAL","blockId":"M-3","quote":"계정을 추가합니다."},
+                                     {"role":"MANUAL","blockId":null,"quote":"사용자 매뉴얼 첫 문단"}]}}""");
+        ManualReviewService.locate(candidate, where, targets);
+        assertEquals(List.of("c-1", "k"), List.of(candidate.path("id").asText(), candidate.path("matchKey").asText()));
+        assertEquals("[사용자취급설명서 M-3 · admin.pdf 2쪽]", candidate.path("targets").get(0).asText());
+        assertEquals("[프로그램>사용자 관리]", candidate.path("targets").get(1).asText());
+        var evidence = candidate.path("evidence").path("document");
+        assertEquals(List.of("admin.pdf", 2), List.of(evidence.get(0).path("filename").asText(), evidence.get(0).path("filePage").asInt()));
+        // 다른 파일 인용(매뉴얼 간 불일치의 반대쪽)도 어느 파일인지 붙는다
+        assertEquals("user.pdf", evidence.get(1).path("filename").asText());
+        assertFalse(evidence.get(1).has("filePage"));
+    }
 }

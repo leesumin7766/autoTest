@@ -69,6 +69,8 @@ services:
     environment:
       # 허브 API v1이 허용하는 최소 허브 버전(x.y.z). 낮은 버전은 426
       HUB_MIN_VERSION: ${HUB_MIN_VERSION:-0.0.0}
+      # 05 실행에서 기능 하나(여러 TC)를 ai-service 에 맡기고 기다리는 시간(분). CPU 로컬 모델이면 길게.
+      EXECUTION_FEATURE_TIMEOUT_MINUTES: ${EXECUTION_FEATURE_TIMEOUT_MINUTES:-18}
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/autotest
       SPRING_DATASOURCE_USERNAME: test
       SPRING_DATASOURCE_PASSWORD: test
@@ -146,7 +148,15 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-external}
       OLLAMA_BASE_URL: http://ollama:11434
-      EXECUTION_QWEN_MODEL: ${EXECUTION_QWEN_MODEL:-qwen3.8:27b}
+      # 05 실행의 로컬(Ollama) 모델. 비우면 gemma4:26b-a4b-it-qat. 예전 이름 EXECUTION_QWEN_MODEL 도 받는다.
+      EXECUTION_LOCAL_MODEL: ${EXECUTION_LOCAL_MODEL:-}
+      # 모든 로컬 호출의 문맥 길이·유지 시간을 하나로(값이 바뀌면 Ollama 가 모델을 다시 올린다). manual-review 와 같은 값.
+      LLM_OLLAMA_NUM_CTX: ${LLM_OLLAMA_NUM_CTX:-16384}
+      LLM_OLLAMA_KEEP_ALIVE: ${LLM_OLLAMA_KEEP_ALIVE:-24h}
+      # 05 실행 시간 한도(초). 비우면 계획 호출 300·TC 900. CPU 로컬 모델은 더 길게(운영 설정 참고).
+      EXECUTION_ROUND_TIMEOUT_SECONDS: ${EXECUTION_ROUND_TIMEOUT_SECONDS:-}
+      EXECUTION_CASE_TIMEOUT_SECONDS: ${EXECUTION_CASE_TIMEOUT_SECONDS:-}
+      EXECUTION_QWEN_MODEL: ${EXECUTION_QWEN_MODEL:-}
       # TC 실행 계획 모델: ollama(기본, 로컬) | claude(외부 API, ANTHROPIC_API_KEY 필요)
       EXECUTION_PLANNER_PROVIDER: ${EXECUTION_PLANNER_PROVIDER:-ollama}
       EXECUTION_CLAUDE_MODEL: ${EXECUTION_CLAUDE_MODEL:-claude-opus-5-5}
@@ -191,6 +201,10 @@ services:
       OLLAMA_NO_CLOUD: "1"
       OLLAMA_NUM_PARALLEL: "1"
       OLLAMA_MAX_LOADED_MODELS: "1"
+      # CPU PC 에서 16GB 모델을 디스크에서 올리는 데 5분 넘게 걸릴 수 있다(기본 한도 5분). 한 번 올리면 하루 동안 유지한다.
+      OLLAMA_LOAD_TIMEOUT: ${OLLAMA_LOAD_TIMEOUT:-30m}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-24h}
+      OLLAMA_CONTEXT_LENGTH: ${LLM_OLLAMA_NUM_CTX:-16384}
     restart: unless-stopped
 
   crawler-service:
@@ -222,8 +236,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-${CLAUDE_API_KEY:-}}
       MANUAL_REVIEW_CLAUDE_MODE: ${MANUAL_REVIEW_CLAUDE_MODE:-mock}
       # LLM 모델(Claude haiku/sonnet/opus, 로컬 qwen)·용도 배정은 manual-review-service/llm_models.py 한 곳에 있다. 비워 두면 코드 기본값.
-      # 예) LLM_USE_TC_PLAN=qwen3:8b 이면 05 시험 계획을 컨테이너의 로컬 Qwen 8B 로(비용 없음). Qwen 은 버전(qwen3.8:27b·qwen3:8b·qwen3:4b)까지 구분한다.
-      # 'qwen' 만 쓰면 LLM_MODEL_QWEN(비우면 qwen3.8:27b). 예전 이름 CLAUDE_USE_* 도 받는다.
+      # 예) LLM_USE_TC_PLAN=gemma4:26b-a4b-it-qat 이면 05 시험 계획을 컨테이너의 로컬 Gemma 4 로(폐쇄망, 비용 없음). 로컬 모델은 Ollama 이름:태그까지 구분한다.
+      # 'local' 은 LLM_MODEL_LOCAL(비우면 gemma4:26b-a4b-it-qat), 'qwen' 은 LLM_MODEL_QWEN. 예전 이름 CLAUDE_USE_* 도 받는다.
       LLM_USE_MANUAL_REVIEW: ${LLM_USE_MANUAL_REVIEW:-}
       LLM_USE_CRAWL_REVIEW: ${LLM_USE_CRAWL_REVIEW:-}
       LLM_USE_TC_PLAN: ${LLM_USE_TC_PLAN:-}
@@ -232,6 +246,10 @@ services:
       LLM_MODEL_SONNET: ${LLM_MODEL_SONNET:-}
       LLM_MODEL_OPUS: ${LLM_MODEL_OPUS:-}
       LLM_MODEL_QWEN: ${LLM_MODEL_QWEN:-}
+      LLM_MODEL_LOCAL: ${LLM_MODEL_LOCAL:-}
+      LLM_OLLAMA_NUM_CTX: ${LLM_OLLAMA_NUM_CTX:-16384}
+      LLM_OLLAMA_KEEP_ALIVE: ${LLM_OLLAMA_KEEP_ALIVE:-24h}
+      LLM_LOCAL_VISION: ${LLM_LOCAL_VISION:-}
       LLM_QWEN_VISION: ${LLM_QWEN_VISION:-}
       LLM_OLLAMA_URL: ${LLM_OLLAMA_URL:-}
       OCR_CPU_THREADS: "4"

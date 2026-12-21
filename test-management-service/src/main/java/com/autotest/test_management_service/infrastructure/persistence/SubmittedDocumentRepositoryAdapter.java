@@ -35,6 +35,11 @@ public class SubmittedDocumentRepositoryAdapter implements SubmittedDocumentRepo
     }
 
     @Override
+    public boolean deleteDocument(java.util.UUID fileId, SubmissionId submissionId) {
+        return repository.deleteByIdAndSubmissionId(fileId, submissionId.value()) == 1;
+    }
+
+    @Override
     public boolean replaceFailedDocument(java.util.UUID previousFileId, SubmittedDocument replacement) {
         return replaceDocument(previousFileId,
                 com.autotest.test_management_service.domain.submission.SubmissionStatus.FAILED, replacement);

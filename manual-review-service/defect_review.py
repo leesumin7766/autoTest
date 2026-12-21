@@ -39,7 +39,7 @@ CLAUDE_CHECKS = ('TYPO', 'DOC_CONTENT', 'DOC_REFERENCE', 'DOC_MENU', 'DOC_EXECUT
 CHECK_SCOPE = {
     'TYPO': ['D-DOC-16', 'D-CON-02', 'D-CON-03', 'D-CON-04'],
     'DOC_CONTENT': [f'D-DOC-{number:02d}' for number in range(1, 19)],
-    'DOC_REFERENCE': ['D-CON-05'],
+    'DOC_REFERENCE': ['D-CON-05', 'D-CON-07'],
     'DOC_MENU': ['D-CON-01', 'D-CON-06', 'D-DOC-17', 'D-DOC-18'] + [f'D-UI-{number:02d}' for number in range(1, 10)],
     'DOC_EXECUTION': ['D-FN-01', 'D-UI-09'],
     'CHECKLIST': [],
@@ -52,6 +52,7 @@ INSTRUCTIONS = """당신은 사용자 매뉴얼·제품설명서를 참고 자�
 - 참고 자료는 시험 세트를 이해하기 위한 자료다. 참고 자료 자체의 오탈자·누락은 후보로 내지 않는다. 시험합의서는 변경되지 않는다.
 - 후보는 이번 묶음의 검토 대상(사용자취급설명서 또는 제품설명서) 블록에 대한 것만 낸다. 결함 대상은 그 문서 또는 프로그램이다.
 - 검토 대상이 참고 자료와 다르면 D-CON-05로 내고, 검토 대상 블록 인용과 참고 자료 인용을 둘 다 근거로 단다.
+- 같은 종류 문서가 여러 파일([파일 i/n: 이름] 머리글)이면, 검토 대상 블록이 다른 파일의 같은 기능 설명과 어긋날 때 D-CON-07로 낸다. 근거는 검토 대상 블록 인용과, 참고 자료에 있는 다른 파일 쪽 인용(blockId null, role 은 그 문서 종류) 둘 다다.
 - 검토 대상과 프로그램이 다르면 어느 쪽이 틀렸는지 단정하지 않는다. 양쪽 근거를 함께 적는다.
 - 근거 없는 유추를 하지 않는다. 이번 묶음에 근거가 있는 후보만 낸다. "미제공"은 coverage에 확인한 범위를 적고, 이번 묶음 밖에 내용이 있을 수 있으면 uncertainty에 적는다.
 - 품질 특성과 결함 정도(H/M/L)는 쓰지 않는다.
@@ -261,6 +262,15 @@ def _verify_candidate(raw, index, scope):
     if criterion == 'D-CON-05' and not any(entry['blockId'] is None for entry in document):
         # A mismatch needs the reference side as well as the review target side.
         return None, 'REFERENCE_EVIDENCE_REQUIRED'
+    if criterion == 'D-CON-07':
+        # Between two files of a manual: the other side is quoted from the reference copy of a target-role document,
+        # and it must not be the reviewed block itself.
+        blocks = [entry for entry in document if entry['blockId'] is not None]
+        others = [entry for entry in document if entry['blockId'] is None and entry['role'] in TARGET_ROLES
+                  and re.search(r'^\[파일 2/\d+: ', index['references'].get(entry['role']) or '', re.M)
+                  and not any(_quote_ok(entry['quote'], index['blocks'][(b['role'], b['blockId'])]['text']) for b in blocks)]
+        if not blocks or not others:
+            return None, 'REFERENCE_EVIDENCE_REQUIRED'
     typo = raw.get('typo')
     typo_ok = (isinstance(typo, dict) and bool(_normal(typo['original']))
                and any(_normal(typo['original']) in _normal(item['quote']) for item in target))
