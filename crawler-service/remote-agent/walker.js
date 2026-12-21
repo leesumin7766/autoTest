@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { scope, normalizedUrl, dangerous, logoutWord, login, signedOut, loginRequest } = require('./engine');
+const { scope, normalizedUrl, dangerous, logoutWord, login, signedOut, loginRequest, duplicateLoginMessage } = require('./engine');
 const { navigation, clickNavigation, expandNavigation } = require('./navigation');
 const { waitForScreen, screenState, observe } = require('./screen');
 const { languagePolicy, preferKorean, inspectLanguage } = require('./language');
@@ -102,7 +102,9 @@ async function crawl(job, { signal, onPage, onProgress = async () => {}, onRevie
       // Leaving a terminal/editor may ask whether to navigate away. Dismissing it
       // cancels all subsequent replay attempts; accept only this browser event.
       // The final logout click may ask "로그아웃 하시겠습니까?": accept only then.
-      void (dialog.type() === 'beforeunload' || (loggingOut && dialog.type() === 'confirm') ? dialog.accept() : dialog.dismiss()).catch(() => {});
+      // While logging in, a "this account is already signed in elsewhere, continue?" confirm is accepted (engine.js duplicateLogin).
+      void (dialog.type() === 'beforeunload' || (loggingOut && dialog.type() === 'confirm')
+        || (authenticating && dialog.type() === 'confirm' && duplicateLoginMessage(dialog.message())) ? dialog.accept() : dialog.dismiss()).catch(() => {});
     });
     context.on('page', popup => { if (popup !== page) void popup.close().catch(() => {}); });
     if (authenticating) {

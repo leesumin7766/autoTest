@@ -58,7 +58,8 @@ test('login whose API lives on the product\'s own host works; the trace shows st
     const ok = await probe({ targetUrl: `${app}/`, purpose: 'LOGIN', loginMethod: 'FORM_AUTO', password: 'right-secret', automation }, { browserType, onTrace: trace => { traces.push(trace); } });
     assert.equal(ok.loginVerified, true);
     assert.equal(ok.finalUrl, `${app}/dashboard`);
-    assert.deepEqual(ok.trace.steps.map(step => step.label), ['로그인 화면', '로그인 후 화면']);
+    // 확인을 마치면 로그아웃해 세션을 남기지 않는다(다음 화면 수집의 중복 로그인 방지)
+    assert.deepEqual(ok.trace.steps.map(step => step.label), ['로그인 화면', '로그인 후 화면', '로그아웃']);
     assert.ok(ok.trace.steps.every(step => step.shot && step.url.startsWith(app)));
     assert.ok(ok.trace.checks.some(check => check.rule === '로그인 요청 응답' && check.ok && check.detail.includes(`api.example.test:${apiPort}/v1/auth/login → HTTP 200`)));
     assert.ok(ok.trace.checks.some(check => check.rule === '로그인 후 시작 주소 도달' && check.ok));
