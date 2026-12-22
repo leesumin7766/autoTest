@@ -34,7 +34,7 @@ export function SkippedMenuRetry({ items, disabled, onRetry }: { items: SkippedM
       const checkedCount = children.filter(child => selected.has(child.menuKey!)).length
       return <li key={`${item.menuKey}:${index}`}>
         <Choice aria-label={`${item.path.join(' → ') || '시작 화면'} 재수집 선택`} disabled={disabled || !item.menuKey || !item.path.length} checked={!!item.menuKey && selected.has(item.menuKey)} mixed={checkedCount > 0 && checkedCount < children.length} onChange={e => toggle(item, e.target.checked)} />
-        <details><summary title={item.path.join(' → ')}><span>{item.path.join(' → ') || '시작 화면'}</span><small>{reasons[item.reason] || item.reason}</small></summary><p>{item.reason} · 단계: {item.stage}{!item.menuKey || !item.path.length ? ' · 경로 정보 없음: 전체 이어서 수집을 이용하세요.' : ''}</p>{item.review && <p>Claude 검토: {reviewLabels[item.review.verdict] || item.review.verdict}{item.review.retryResult === 'STILL_FAILING' ? ' (다시 시도했지만 실패)' : ''} — {item.review.reason}</p>}</details>
+        <details><summary title={item.path.join(' → ')}><span>{item.path.join(' → ') || '시작 화면'}</span><small>{reasons[item.reason] || item.reason}</small></summary><p>{item.reason} · 단계: {item.stage}{!item.menuKey || !item.path.length ? ' · 경로 정보 없음: 전체 이어서 수집을 이용하세요.' : ''}</p>{item.review && <p>LLM 검토: {reviewLabels[item.review.verdict] || item.review.verdict}{item.review.retryResult === 'STILL_FAILING' ? ' (다시 시도했지만 실패)' : ''} — {item.review.reason}</p>}</details>
       </li>
     })}</ul>
   </details>

@@ -474,12 +474,19 @@ class PlaywrightSetupIntegrationTest {
         list.addObject().put("by","SOMEONE").put("verdict","EXPECTED").put("kind","NO_STATE_CHANGE").put("reason","x").putArray("path");
         result.putObject("reviewUsage").put("input",1200).put("output",80);
         result.put("reviewError","not a code");
+        result.put("unreviewedCount",99);
         send.apply(done);
         var summary=mapper.readTree(jdbc.queryForObject("SELECT crawl_result::text FROM playwright_crawl_jobs WHERE job_id=?",String.class,job));
         assertEquals(1,summary.path("reviews").size());
         assertEquals(400,summary.path("reviews").get(0).path("reason").asText().length());
         assertEquals(1200,summary.path("reviewUsage").path("input").asInt());
         assertFalse(summary.has("reviewError"));
+        assertEquals(20,summary.path("unreviewedCount").asInt(),"LLM 미검증 count is kept, bounded by the review limit");
+        var readiness=mapper.readTree(mvc.perform(get("/api/submissions/"+id+"/playwright-crawls/review-readiness").header("X-Member-Id",8101))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+        assertFalse(readiness.path("ready").asBoolean(true),"no review service in this test: the screen is told it is not ready");
+        assertTrue(readiness.path("skipCode").asText().startsWith("REVIEW_"));
+        mvc.perform(get("/api/submissions/"+id+"/playwright-crawls/review-readiness").header("X-Member-Id",9999)).andExpect(status().is4xxClientError());
         UUID failed=UUID.randomUUID();
         jdbc.update("INSERT INTO playwright_crawl_jobs(job_id,submission_id,member_id,status,setup_snapshot,document_digest,page_count,execution_mode,purpose,claim_token,lease_expires_at) VALUES (?,?,8101,'RUNNING','{}'::jsonb,?,0,'LOCAL','CRAWL',?,now()+interval '1 minute')",failed,id,digest,token);
         var failure=mapper.createObjectNode().put("event","failed").put("errorCode","LOGIN_REJECTED").put("jobId",failed.toString()).put("claimToken",token.toString());

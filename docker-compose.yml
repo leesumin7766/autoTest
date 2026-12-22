@@ -151,7 +151,7 @@ services:
       # 05 실행의 로컬(Ollama) 모델. 비우면 gemma4:26b-a4b-it-qat. 예전 이름 EXECUTION_QWEN_MODEL 도 받는다.
       EXECUTION_LOCAL_MODEL: ${EXECUTION_LOCAL_MODEL:-}
       # 모든 로컬 호출의 문맥 길이·유지 시간을 하나로(값이 바뀌면 Ollama 가 모델을 다시 올린다). manual-review 와 같은 값.
-      LLM_OLLAMA_NUM_CTX: ${LLM_OLLAMA_NUM_CTX:-16384}
+      LLM_OLLAMA_NUM_CTX: ${LLM_OLLAMA_NUM_CTX:-32768}
       LLM_OLLAMA_KEEP_ALIVE: ${LLM_OLLAMA_KEEP_ALIVE:-24h}
       # 05 실행 시간 한도(초). 비우면 계획 호출 300·TC 900. CPU 로컬 모델은 더 길게(운영 설정 참고).
       EXECUTION_ROUND_TIMEOUT_SECONDS: ${EXECUTION_ROUND_TIMEOUT_SECONDS:-}
@@ -171,7 +171,7 @@ services:
       EXECUTION_JUDGE_SHADOW: ${EXECUTION_JUDGE_SHADOW:-}
       EXECUTION_CLAUDE_JUDGE_MODEL: ${EXECUTION_CLAUDE_JUDGE_MODEL:-claude-opus-5-5}
       EXECUTION_CLAUDE_JUDGE_EFFORT: ${EXECUTION_CLAUDE_JUDGE_EFFORT:-high}
-      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-16384}
+      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-32768}
       OLLAMA_NUM_PREDICT: ${OLLAMA_NUM_PREDICT:-2048}
       TC_OLLAMA_NUM_PREDICT: ${TC_OLLAMA_NUM_PREDICT:-1024}
       TC_MAX_CHUNK_BYTES: ${TC_MAX_CHUNK_BYTES:-8000}
@@ -204,7 +204,10 @@ services:
       # CPU PC 에서 16GB 모델을 디스크에서 올리는 데 5분 넘게 걸릴 수 있다(기본 한도 5분). 한 번 올리면 하루 동안 유지한다.
       OLLAMA_LOAD_TIMEOUT: ${OLLAMA_LOAD_TIMEOUT:-30m}
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-24h}
-      OLLAMA_CONTEXT_LENGTH: ${LLM_OLLAMA_NUM_CTX:-16384}
+      OLLAMA_CONTEXT_LENGTH: ${LLM_OLLAMA_NUM_CTX:-32768}
+      # 같은 앞부분(기준 문서·제품 지식)을 다시 읽지 않게 llama-server 가 RAM 에 보관하는 프롬프트 캐시 상한(MiB).
+      # 기본 8GB 는 32GB PC 에서 메모리 부족을 부를 수 있어 4GB 로 제한한다. 결과는 같고, 넘치면 오래된 것부터 지워 다시 읽을 뿐이다.
+      LLAMA_ARG_CACHE_RAM: ${LLAMA_ARG_CACHE_RAM:-4096}
     restart: unless-stopped
 
   crawler-service:
@@ -247,7 +250,7 @@ services:
       LLM_MODEL_OPUS: ${LLM_MODEL_OPUS:-}
       LLM_MODEL_QWEN: ${LLM_MODEL_QWEN:-}
       LLM_MODEL_LOCAL: ${LLM_MODEL_LOCAL:-}
-      LLM_OLLAMA_NUM_CTX: ${LLM_OLLAMA_NUM_CTX:-16384}
+      LLM_OLLAMA_NUM_CTX: ${LLM_OLLAMA_NUM_CTX:-32768}
       LLM_OLLAMA_KEEP_ALIVE: ${LLM_OLLAMA_KEEP_ALIVE:-24h}
       LLM_LOCAL_VISION: ${LLM_LOCAL_VISION:-}
       LLM_QWEN_VISION: ${LLM_QWEN_VISION:-}

@@ -47,7 +47,7 @@ async function run(onReview, password = 'right-secret') {
 }
 const last = page => page.transition?.menuPath?.at(-1);
 const answer = (payload, verdict, extra = {}) => ({ verdicts: payload.items.map(item => ({ id: item.id, verdict: item.menuPath.at(-1) === '고장 메뉴' ? verdict : 'UNKNOWN',
-  reason: '다른 화면에서도 눌러도 아무 변화가 없다', waitSeconds: 0, fromOtherScreen: false, ...extra })), usage: { input: 1200, output: 80, cacheRead: 0, cacheWrite: 0 } });
+  reason: '다른 화면에서도 눌러도 아무 변화가 없다', waitSeconds: 0, fromOtherScreen: false, ...extra })), model: 'gemma4:test', usage: { input: 1200, output: 80, cacheRead: 0, cacheWrite: 0 } });
 
 test('a menu pointing at the current screen is settled by clicking it from another screen; a dead menu goes to Claude and is recorded as no response; logout is clicked last', { timeout: 120000 }, async () => {
   const { result, pages, asked, calls } = await run(payload => answer(payload, 'NO_RESPONSE'));
@@ -58,7 +58,7 @@ test('a menu pointing at the current screen is settled by clicking it from anoth
   assert.ok(Buffer.from(item.image, 'base64').subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), 'a masked JPEG screenshot is attached');
   assert.ok(!JSON.stringify(asked).includes('right-secret'));
   assert.ok(result.reviews.some(review => review.by === 'RECHECK' && review.path.at(-1) === '대시보드' && review.verdict === 'EXPECTED'));
-  assert.ok(result.reviews.some(review => review.by === 'CLAUDE' && review.path.at(-1) === '고장 메뉴' && review.verdict === 'NO_RESPONSE'));
+  assert.ok(result.reviews.some(review => review.by === 'LLM' && review.model === 'gemma4:test' && review.path.at(-1) === '고장 메뉴' && review.verdict === 'NO_RESPONSE'));
   assert.equal(pages.find(page => last(page) === '고장 메뉴').transition.review.verdict, 'NO_RESPONSE');
   assert.equal(result.noChangeCount, 0); assert.equal(result.coverageStatus, 'COMPLETE');
   assert.equal(result.reviewUsage.input, 1200);
@@ -103,4 +103,13 @@ test('Claude calling a dead menu "expected" is not accepted without proof: it st
   assert.match(review.reason, /근거가 없어 판단 불가/);
   assert.equal(result.noChangeCount, 1); assert.equal(result.coverageStatus, 'INCOMPLETE');
   assert.equal(pages.find(page => last(page) === '고장 메뉴').transition.review.verdict, 'UNKNOWN');
+});
+
+test('the review model is not ready: the crawl goes on and the dead menu is saved as LLM 미검증', { timeout: 120000 }, async () => {
+  const { result, pages, asked } = await run(() => ({ error: 'REVIEW_MODEL_NOT_LOADED' }));
+  assert.equal(asked.length, 1);
+  assert.equal(result.reviewError, 'REVIEW_MODEL_NOT_LOADED');
+  assert.equal(result.unreviewedCount, 1, 'the one item sent for review stays unreviewed');
+  assert.ok(pages.some(page => last(page) === '고장 메뉴' && !page.transition.review), 'its capture is still saved, without a verdict');
+  assert.equal(last(pages.at(-1)), '로그아웃', 'collection continued to the end');
 });

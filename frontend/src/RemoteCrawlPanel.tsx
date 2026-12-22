@@ -11,8 +11,10 @@ export type BrowserCheck = { jobId: string; status: 'QUEUED' | 'RUNNING' | 'COMP
   hasTrace?: boolean
   result?: { httpStatus: number; elapsedMs: number; loginVerified: boolean; blockedHost?: string; sessionCaptured?: boolean; finalUrl?: string
     login?: { outcome: string; authStatus: number; elapsedMs: number; path?: string } } }
-type Review = { by: 'CLAUDE' | 'RECHECK'; verdict: string; kind: string; reason: string; retryResult?: string; path: string[] }
-type Job = BrowserCheck & { createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; reviews?: Review[]; reviewUsage?: {input:number;output:number;cacheRead:number;cacheWrite:number}; reviewError?: string; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
+type Review = { by: 'LLM' | 'CLAUDE' | 'RECHECK'; model?: string; verdict: string; kind: string; reason: string; retryResult?: string; path: string[]
+  instructions?: { waitSeconds: number; fromOtherScreen: boolean; openFirst?: string[]; openLink: boolean; ignoreLoading: boolean }
+  opened?: string[]; notOpened?: string[]; linkOpened?: boolean; loadingIgnored?: boolean }
+type Job = BrowserCheck & { createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; reviews?: Review[]; reviewUsage?: {input:number;output:number;cacheRead:number;cacheWrite:number}; reviewError?: string; reviewKnowledge?: boolean; unreviewedCount?: number; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
 type Page = { pageIndex: number; url: string; title: string; screenState?: { screenKey?: string; readiness?: string; frames?: unknown[] }; transition?: { menuKey?: string; menuPath?: string[]; outcome?: string; review?: { verdict: string; reason: string } } }
 type View = { job: Job | null; pages: Page[]; checks?: Partial<Record<CheckType, BrowserCheck>> }
 export type CheckType = 'CONNECTION' | 'LOGIN'
@@ -33,17 +35,57 @@ function loginDetail(login?: { outcome: string; authStatus: number; elapsedMs: n
   if (!login) return ''
   return ` · 로그인 근거: ${loginOutcomes[login.outcome] || login.outcome}${login.authStatus ? ` (로그인 요청 응답 HTTP ${login.authStatus})` : ''} · ${(login.elapsedMs / 1000).toFixed(1)}초${login.path ? ` · 마지막 화면 ${login.path}` : ''}`
 }
-const reviewErrors: Record<string, string> = { REVIEW_NOT_CONFIGURED: 'Claude 검토가 설정되지 않았습니다', REVIEW_TIMEOUT: 'Claude 검토가 시간 안에 끝나지 않았습니다',
+const reviewErrors: Record<string, string> = { REVIEW_NOT_CONFIGURED: 'LLM 검토가 설정되지 않았습니다', REVIEW_TIMEOUT: 'LLM 검토가 시간 안에 끝나지 않았습니다',
+  REVIEW_UNAVAILABLE: 'LLM 검토 서비스에 연결하지 못했습니다',
+  REVIEW_MODEL_NOT_LOADED: '로컬 LLM이 메모리에 올라가 있지 않아 검토를 건너뛰었습니다', REVIEW_MODEL_LOADING: '로컬 LLM을 올리는 중이라 검토를 건너뛰었습니다',
+  REVIEW_MODEL_NOT_INSTALLED: '로컬 LLM 모델이 설치되어 있지 않아 검토를 건너뛰었습니다', REVIEW_MODEL_UNREACHABLE: 'Ollama에 연결하지 못해 검토를 건너뛰었습니다',
   CLAUDE_RATE_LIMIT: 'Claude 사용 한도에 걸렸습니다', CLAUDE_CREDIT_EXHAUSTED: 'Anthropic API 크레딧이 부족합니다', CLAUDE_NOT_CONFIGURED: 'Claude 연결 정보가 없습니다' }
-function ReviewList({ reviews, error }: { reviews: Review[]; error?: string }) {
-  const claude = reviews.filter(review => review.by === 'CLAUDE').length
-  return <details className="crawl-review-list" open={reviews.some(review => review.verdict === 'NO_RESPONSE' || review.verdict === 'UNKNOWN')}>
-    <summary>스스로 판단하지 못한 항목 검토 <span>{reviews.length}건{claude ? ` · Claude ${claude}건` : ''}</span></summary>
-    {error && <p className="error-copy">{reviewErrors[error] || `Claude 검토를 받지 못했습니다 (${error})`}. 해당 항목은 미완료로 남겨 두었습니다.</p>}
+export type ReviewReadiness = { state: string; ready: boolean; provider?: string; model?: string; paid?: boolean; vision?: boolean
+  waitSeconds?: number; skipCode?: string; loadingSeconds?: number; lastError?: string }
+const readinessLabels: Record<string, string> = { READY: '준비됨 · 메모리에 올라가 있음', LOADING: '메모리에 올리는 중', NOT_LOADED: '메모리에 없음',
+  NOT_INSTALLED: '모델이 설치되어 있지 않음', UNREACHABLE: 'Ollama 연결 안 됨', PAID_API: 'Anthropic API 사용(유료) · 크레딧은 미리 확인할 수 없음',
+  NOT_CONFIGURED: 'Anthropic API 키 없음', MOCK: '모의 응답(개발용) · 실제 검토 안 함', SERVICE_UNREACHABLE: '검토 서비스 연결 안 됨' }
+/** Shown before a crawl: whether items the crawler cannot settle will get an LLM review, and a button to load a local model. */
+function ReviewReadinessBox({ readiness, busy, onWarmup, accepted, onAccept }: { readiness: ReviewReadiness | null; busy: boolean
+  onWarmup: () => void; accepted: boolean; onAccept: (value: boolean) => void }) {
+  if (!readiness) return <p className="review-readiness" role="status">LLM 검토 준비 상태 확인 중…</p>
+  const local = readiness.provider === 'ollama'
+  const name = `${local ? '로컬' : 'Claude'} ${readiness.model || ''}`.trim()
+  return <div className={`review-readiness ${readiness.ready ? 'review-ready' : 'review-not-ready'}`} role="status">
+    <p><strong>LLM 검토 준비</strong> · {name} · {readinessLabels[readiness.state] || readiness.state}
+      {readiness.state === 'LOADING' && readiness.loadingSeconds !== undefined ? ` (${Math.floor(readiness.loadingSeconds / 60)}분 ${readiness.loadingSeconds % 60}초 경과)` : ''}</p>
+    <small>수집기가 스스로 판단하지 못한 메뉴(최대 20건)만 수집 끝 무렵 한 번 LLM에 묻습니다.{readiness.ready && local ? ` 응답을 최대 ${Math.round((readiness.waitSeconds || 600) / 60)}분 기다립니다.` : ''}</small>
+    {readiness.lastError && !readiness.ready && <small className="error-copy">마지막 모델 올리기 실패: {readiness.lastError}</small>}
+    {local && ['NOT_LOADED', 'LOADING'].includes(readiness.state) && <p>
+      <button type="button" className="quiet-button" disabled={busy || readiness.state === 'LOADING'} onClick={onWarmup}>
+        {readiness.state === 'LOADING' ? '모델 올리는 중…' : '모델 메모리에 올리기 (몇 분 걸림)'}</button>
+      <small> 올린 뒤 24시간 유지됩니다. 메모리를 약 15GB 사용합니다.</small></p>}
+    {!readiness.ready && <label className="playwright-confirmation"><input type="checkbox" checked={accepted} onChange={event => onAccept(event.target.checked)} />
+      LLM 검토 없이 수집합니다. 판단하지 못한 항목은 ‘LLM 미검증’으로 저장됩니다.</label>}
+  </div>
+}
+/** What the LLM told the crawler to do on the retry, and which parts could not be done on the live screen. */
+function orderText(review: Review) {
+  const orders = review.instructions
+  if (!orders) return ''
+  const missing = new Set(review.notOpened || [])
+  return [
+    ...(orders.fromOtherScreen ? ['다른 화면에서 누르기'] : []),
+    ...(orders.openFirst || []).map(name => `‘${name}’ 먼저 펼치기${missing.has(name) ? '(화면에서 찾지 못함)' : (review.opened || []).length ? '' : '(펼칠 필요 없음)'}`),
+    ...(orders.openLink ? [`같은 이름의 링크로 열기${review.linkOpened ? '' : '(열지 못함)'}`] : []),
+    ...(orders.waitSeconds ? [`${orders.waitSeconds}초 더 기다리기`] : []),
+    ...(orders.ignoreLoading ? [`로딩 표시 무시${review.loadingIgnored ? '(화면이 그대로인 것을 확인)' : ''}`] : []),
+  ].join(' · ')
+}
+function ReviewList({ reviews, error, unreviewed, knowledge }: { reviews: Review[]; error?: string; unreviewed?: number; knowledge?: boolean }) {
+  const llm = reviews.filter(review => review.by !== 'RECHECK').length
+  return <details className="crawl-review-list" open={!!unreviewed || reviews.some(review => review.verdict === 'NO_RESPONSE' || review.verdict === 'UNKNOWN')}>
+    <summary>스스로 판단하지 못한 항목 검토 <span>{reviews.length}건{llm ? ` · LLM ${llm}건` : ''}{unreviewed ? ` · LLM 미검증 ${unreviewed}건` : ''}{knowledge ? ' · 제품 지식 참고' : ''}</span></summary>
+    {(error || unreviewed) && <p className="error-copy">{error ? `${reviewErrors[error] || `LLM 검토를 받지 못했습니다 (${error})`}. ` : ''}{unreviewed ? `${unreviewed}건을 ‘LLM 미검증’으로 저장했습니다. 수집 화면은 보존되어 있고, 해당 메뉴는 미완료로 남습니다.` : '해당 항목은 미완료로 남겨 두었습니다.'}</p>}
     <ul>{reviews.map((review, index) => <li key={index}>
       <strong>{review.path.join(' → ') || '시작 화면'}</strong>
-      <span className={`review-verdict review-${review.verdict.toLowerCase()}`}>{review.by === 'RECHECK' ? '다시 확인해 정상' : `Claude: ${reviewLabels[review.verdict] || review.verdict}`}{review.retryResult === 'RESOLVED' && review.by === 'CLAUDE' ? ' → 다시 시도해 성공' : review.retryResult === 'STILL_FAILING' ? ' → 다시 시도했지만 실패' : ''}</span>
-      <small>{review.reason}</small></li>)}</ul>
+      <span className={`review-verdict review-${review.verdict.toLowerCase()}`}>{review.by === 'RECHECK' ? '다시 확인해 정상' : `LLM${review.model ? `(${review.model})` : ''}: ${reviewLabels[review.verdict] || review.verdict}`}{review.retryResult === 'RESOLVED' && review.by !== 'RECHECK' ? ' → 다시 시도해 성공' : review.retryResult === 'STILL_FAILING' ? ' → 다시 시도했지만 실패' : ''}</span>
+      <small>{review.reason}</small>{orderText(review) && <small>LLM 지시: {orderText(review)}</small>}</li>)}</ul>
   </details>
 }
 
@@ -57,6 +99,8 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
   const [busy, setBusy] = useState(false)
   const [receivedAt, setReceivedAt] = useState(Date.now())
   const [startingAt, setStartingAt] = useState<number | null>(null)
+  const [readiness, setReadiness] = useState<ReviewReadiness | null>(null)
+  const [withoutReview, setWithoutReview] = useState(false)
   const starts = useRef(new Map<string, CrawlClock>())
   const setView = useCallback((next: View) => { setReceivedAt(Date.now()); updateView(next) }, [])
   const [error, setError] = useState('')
@@ -99,6 +143,9 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
       for (const type of ['CONNECTION', 'LOGIN'] as const) if (issued.current[type]?.id === status.checks?.[type]?.jobId && issued.current[type]) checks[type] = status.checks[type]
       onChecks(checks)
     }
+    // The readiness line is advice: a failure here must not hide the crawl status.
+    try { const next = await request(`${base}/review-readiness`, { signal }); if (!signal?.aborted) setReadiness(next) }
+    catch { if (!signal?.aborted) setReadiness({ state: 'SERVICE_UNREACHABLE', ready: false }) }
   }, [request, base, onChecks])
   useEffect(() => { onBusyChange(active || busy) }, [active, busy, onBusyChange])
   useImperativeHandle(ref, () => ({ invalidate: type => {
@@ -194,8 +241,10 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
     </>}
     </>}
     {!canStart && <p>연결·로그인 테스트를 확인하고 설정을 저장한 뒤 수집을 시작해 주세요.</p>}
+    {!jobActive && <ReviewReadinessBox readiness={readiness} busy={busy} accepted={withoutReview} onAccept={setWithoutReview}
+      onWarmup={() => void action(async () => { setReadiness(await request(`${base}/review-warmup`, { method: 'POST' })) })} />}
     <div className="dialog-actions"><button type="button" className="primary-button"
-      disabled={busy || active || !canStart || (mode === 'REMOTE' && ((!selected && online.length !== 1) || Boolean(selected && !online.some(agent => agent.agentId === selected))))}
+      disabled={busy || active || !canStart || (!!readiness && !readiness.ready && !withoutReview) || (mode === 'REMOTE' && ((!selected && online.length !== 1) || Boolean(selected && !online.some(agent => agent.agentId === selected))))}
       onClick={() => void action(async () => { const clicked=Date.now();setStartingAt(clicked);try{const next=await request(base, { method: 'POST', body: JSON.stringify({ agentId: mode === 'REMOTE' ? selected || null : null, executionMode: mode, purpose: 'CRAWL' }) });if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh() })}>
       {busy ? '요청 중…' : '로그인하고 화면 수집 시작'}</button>
       {active && <button type="button" className="quiet-button" disabled={busy} onClick={() => void action(async () => {
@@ -211,13 +260,13 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
       title={jobActive ? view.job.status === 'QUEUED' ? '수집 실행기 대기' : '화면 수집 진행 중' : normalEnd ? '탐색 정상 종료' : incompleteEnd ? '수집 종료 · 미완료 항목 있음' : view.job.status === 'CANCELED' ? '수집 중단 · 결과 보존됨' : view.job.status === 'FAILED' ? '수집 오류 · 결과 보존됨' : '수집 중지 · 한도 도달'}
       active={jobActive} elapsedMs={view.job.elapsedMs} receivedAt={receivedAt} completed={savedCount}
       current={jobActive ? `${({CONNECTING:'브라우저 접속',LOGIN:'로그인 확인',LANGUAGE:'한국어 설정 확인',DISCOVERING:'메뉴 탐색',NAVIGATING:'메뉴 이동',LOADING:'화면 로딩 대기',CAPTURING:'화면·근거 저장'} as Record<string,string>)[view.job.crawlResult?.progress?.stage || 'CONNECTING']} · ${view.job.crawlResult?.progress?.current || '실행기 연결 확인 중'}` : view.job.status==='FAILED' ? `중단 사유: ${view.job.errorCode==='CRAWL_FAILED'?'수집 중 예외가 발생했습니다. 현재 기록에는 구체적인 원인이 없습니다.':browserCheckMessage(view.job.errorCode,view.job.result?.blockedHost)} (${view.job.errorCode || '원인 코드 없음'})${loginDetail(view.job.result?.login)}${view.job.crawlResult?.progress?.current?` · 마지막 진행 위치: ${view.job.crawlResult.progress.current}`:''}` : view.job.status==='CANCELED' ? '수집 중단 요청으로 종료했습니다. 저장된 화면은 보존됩니다.' : stopMessages[view.job.stopReason || ''] || '종료 사유가 기록되지 않았습니다.'}
-      metrics={[{label:'저장 캡처',value:savedCount},{label:'정상 확인 캡처',value:confirmedPages.length,tone:'success'},{label:'진단 캡처',value:diagnosticPages.length,tone:'warning'},...(reviewedPages.length?[{label:'Claude 검토로 정리',value:reviewedPages.length}]:[]),{label:'상태 정보 없는 캡처',value:unknownCount}]}
+      metrics={[{label:'저장 캡처',value:savedCount},{label:'정상 확인 캡처',value:confirmedPages.length,tone:'success'},{label:'진단 캡처',value:diagnosticPages.length,tone:'warning'},...(reviewedPages.length?[{label:'LLM 검토로 정리',value:reviewedPages.length}]:[]),{label:'상태 정보 없는 캡처',value:unknownCount}]}
       note={`저장 ${savedCount} = 정상 확인 ${confirmedPages.length} + 진단 ${diagnosticPages.length} + 상태 정보 없음 ${unknownCount}. 정상 확인 중 고유 화면 ${uniqueCount}개 · 동일 상태 재캡처 ${duplicateCount}개. 캡처 전 이동 실패 ${view.job.crawlResult?.navigationFailureCount || 0}건은 저장 수와 별도입니다.${jobActive ? ` 탐색 대기 ${view.job.crawlResult?.progress?.remaining || 0}건.` : ''}${view.job.crawlResult?.resumedFrom ? ` 이전 화면 ${view.job.crawlResult.preservedCount || 0}개 보존 · 중단 대기 시간을 제외한 누적 시간입니다.` : ''}`} />}
     {view.job?.resumeAvailable && <div className="dialog-actions"><button type="button" className="primary-button" disabled={busy || active || (mode === 'REMOTE' && !online.length)} onClick={() => void action(async () => {const clicked=Date.now();setStartingAt(clicked);try{const next=await request(`${base}/${view.job!.jobId}/resume`, {method:'POST',body:JSON.stringify({agentId:mode==='REMOTE'?selected || null:null,executionMode:mode})});if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh()})}>미완료 화면 이어서 수집</button><span>저장한 화면을 보존하고 새 작업으로 이어갑니다.</span></div>}
     {view.job?.errorCode && <p className="error-copy" role="alert">{browserCheckMessage(view.job.errorCode,view.job.result?.blockedHost)}</p>}
     {view.job?.crawlResult?.collectionLanguage&&<p role="status">수집 언어: {view.job.crawlResult.collectionLanguage.detected==='ko'?'한국어':view.job.crawlResult.collectionLanguage.detected==='en'?'영어':'확인되지 않음'} · {view.job.crawlResult.collectionLanguage.status==='KOREAN_CONFIRMED'?'한국어 우선 설정 확인':view.job.crawlResult.collectionLanguage.status==='LEGACY_RESUME'?'기존 수집 설정 유지 · 한국어 우선 적용은 새 수집에서 시작하세요':view.job.crawlResult.collectionLanguage.status==='RESUME_PRESERVED'?'이전 수집 언어 유지':'한국어 전환을 확인하지 못해 현재 언어로 수집했습니다'}</p>}
     {!!view.job?.crawlResult?.skipped?.length && <SkippedMenuRetry key={`retry-${view.job.jobId}`} items={view.job.crawlResult.skipped} disabled={busy || active || !view.job.resumeAvailable || (mode === 'REMOTE' && !online.length)} onRetry={async (menuKeys,scope) => { await action(async () => {const clicked=Date.now();setStartingAt(clicked);try{const next=await request(`${base}/${view.job!.jobId}/retry`,{method:'POST',body:JSON.stringify({menuKeys,scope,executionMode:mode,agentId:mode==='REMOTE'?selected||null:null})});if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh()}) }} />}
-    {!!(view.job?.crawlResult?.reviews?.length || view.job?.crawlResult?.reviewError) && <ReviewList reviews={view.job!.crawlResult!.reviews || []} error={view.job!.crawlResult!.reviewError} />}
+    {!!(view.job?.crawlResult?.reviews?.length || view.job?.crawlResult?.reviewError || view.job?.crawlResult?.unreviewedCount) && <ReviewList reviews={view.job!.crawlResult!.reviews || []} error={view.job!.crawlResult!.reviewError} unreviewed={view.job!.crawlResult!.unreviewedCount} knowledge={view.job!.crawlResult!.reviewKnowledge} />}
     {view.job?.status === 'COMPLETED' && view.job.crawlResult && (view.job.crawlResult.navigationFailureCount > 0 || view.job.crawlResult.incompleteCount > 0 || view.job.crawlResult.noChangeCount > 0 || view.job.stopReason !== 'DONE') &&
       <p className="error-copy" role="status">수집이 종료됐지만 전체 메뉴 확인은 완료되지 않았습니다. 실패·미방문 항목을 검토한 후 메뉴트리를 작성하세요.</p>}
     {view.job && view.pages.length > 0 && <CapturedMenuTreePanel key={view.job.jobId} base={base} jobId={view.job.jobId}
@@ -225,7 +274,7 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
     {view.pages.length > 0 && <details><summary>수집한 화면 · 근거 보기 ({view.pages.length}개)</summary><ul className="crawl-page-list">{view.pages.map(page => <li key={page.pageIndex}>
       <button type="button" disabled={busy} onClick={() => void showPage(page)}>{page.pageIndex + 1}. {page.title || '제목 없음'} · 화면·근거 보기</button>
       <small>{page.transition?.menuPath?.join(' → ') || '시작 화면'} · {page.screenState?.readiness === 'LOAD_TIMEOUT' ? '로딩 미완료 · 진단 캡처'
-        : page.transition?.review && ['EXPECTED','NO_RESPONSE'].includes(page.transition.review.verdict) ? `Claude 검토: ${reviewLabels[page.transition.review.verdict]} — ${page.transition.review.reason}`
+        : page.transition?.review && ['EXPECTED','NO_RESPONSE'].includes(page.transition.review.verdict) ? `LLM 검토: ${reviewLabels[page.transition.review.verdict]} — ${page.transition.review.reason}`
         : page.transition?.outcome === 'NO_STATE_CHANGE' ? '클릭 후 변화 미확인'
         : page.screenState?.readiness === 'READY' ? '로딩 완료 확인' : '이전 수집 · 상태 근거 없음'}</small>
       <small>{page.url}</small></li>)}</ul></details>}

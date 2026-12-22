@@ -61,7 +61,7 @@ class OllamaLlmProvider:
         quality = quality or {}
         self.model = env.get("LLM_MODEL") or "qwen3:4b"
         self.base_url = env.get("OLLAMA_BASE_URL") or "http://ollama:11434"
-        self.num_ctx = int(env.get("OLLAMA_NUM_CTX") or 8192)
+        self.num_ctx = int(env.get("OLLAMA_NUM_CTX") or 32768)
         self.num_predict = int(env.get("OLLAMA_NUM_PREDICT") or 2048)
         self.timeout = float(env.get("OLLAMA_TIMEOUT_SECONDS") or 1200)
         self.cache_root = Path(env.get("GENERATION_CACHE_DIR") or "/generation-cache")

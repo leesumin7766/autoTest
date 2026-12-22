@@ -60,6 +60,14 @@ public class RemoteCrawlController {
         return response(service.start(submission,member,request.agentId(),request.executionMode()==null?"REMOTE":request.executionMode(),
                 request.purpose()==null?"CRAWL":request.purpose(),request.draft()));
     }
+    @GetMapping("/api/submissions/{submission}/playwright-crawls/review-readiness")
+    public ResponseEntity<?> reviewReadiness(@PathVariable UUID submission,@RequestHeader("X-Member-Id") long member) {
+        return response(service.reviewReadiness(submission,member));
+    }
+    @PostMapping("/api/submissions/{submission}/playwright-crawls/review-warmup")
+    public ResponseEntity<?> reviewWarmup(@PathVariable UUID submission,@RequestHeader("X-Member-Id") long member) {
+        return response(service.warmReviewModel(submission,member));
+    }
     @PostMapping("/api/submissions/{submission}/playwright-crawls/{job}/resume")
     public ResponseEntity<?> resume(@PathVariable UUID submission,@PathVariable UUID job,@RequestHeader("X-Member-Id") long member,@RequestBody StartRequest request){return response(service.resume(submission,member,job,request.agentId(),request.executionMode()==null?"LOCAL":request.executionMode()));}
     @PostMapping("/api/submissions/{submission}/playwright-crawls/{job}/retry")
