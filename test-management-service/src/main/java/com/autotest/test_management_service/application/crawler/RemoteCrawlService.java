@@ -43,6 +43,8 @@ public class RemoteCrawlService {
     private final LocalCrawlDispatcher local;
     // 수집 중 스스로 판단하지 못한 항목을 Claude(manual-review-service)에 묻는다. 실행기는 짧게 여러 번 결과를 물어본다.
     private final String reviewEndpoint, reviewToken;
+    /** 01 자료로 만든 제품 지식: 막힌 메뉴를 풀 때 LLM 이 메뉴 구성을 알고 답하도록 함께 보낸다. */
+    private final com.autotest.test_management_service.application.service.ProductKnowledgeService knowledge;
     private final HttpClient http=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build();
     private final ExecutorService reviewer=Executors.newFixedThreadPool(2);
     private final ConcurrentHashMap<UUID,CompletableFuture<ObjectNode>> reviews=new ConcurrentHashMap<>();
@@ -57,11 +59,13 @@ public class RemoteCrawlService {
             "LOGIN_REQUEST_BLOCKED","LOGIN_SELECTOR_INVALID","LOGIN_REJECTED","LOGIN_SESSION_LOST");
     public RemoteCrawlService(JdbcTemplate jdbc,ObjectMapper mapper,PlaywrightSetupService setups,
             PlaywrightCredentialCipher cipher,SubmissionRepository submissions,PlatformTransactionManager manager,LocalCrawlDispatcher local,
+            com.autotest.test_management_service.application.service.ProductKnowledgeService knowledge,
             @Value("${MANUAL_REVIEW_SERVICE_URL:http://localhost:8007}")String reviewEndpoint,
             @Value("${product-description.internal-token:}")String reviewToken) {
         this.jdbc=jdbc; this.mapper=mapper; this.setups=setups; this.cipher=cipher; this.submissions=submissions;
         this.tx=new TransactionTemplate(manager);
         this.local=local;
+        this.knowledge=knowledge;
         this.reviewEndpoint=reviewEndpoint; this.reviewToken=reviewToken;
     }
     @jakarta.annotation.PreDestroy public void closeReviewer(){reviewer.shutdownNow();}
@@ -474,10 +478,12 @@ public class RemoteCrawlService {
                 var clean=list.addObject().put("by",by).put("verdict",verdict).put("kind",kind).put("reason",limit(item.path("reason").asText(""),400));
                 if(item.path("model").asText("").matches(REVIEW_MODEL))clean.put("model",item.path("model").asText());
                 if(Set.of("RESOLVED","STILL_FAILING").contains(item.path("retryResult").asText()))clean.put("retryResult",item.path("retryResult").asText());
+                copyInstructions(item,clean);
                 var path=clean.putArray("path");
                 for(JsonNode label:item.path("path"))if(label.isTextual()&&path.size()<12)path.add(limit(label.asText(),160));
             }
         }
+        if(result.path("reviewKnowledge").asBoolean(false))out.put("reviewKnowledge",true);
         var usage=result.path("reviewUsage");
         if(usage.isObject()){var clean=out.putObject("reviewUsage");for(String field:List.of("input","cacheRead","cacheWrite","output"))clean.put(field,Math.max(0,Math.min(10_000_000,usage.path(field).asInt())));}
         String failure=result.path("reviewError").asText("");
@@ -486,6 +492,23 @@ public class RemoteCrawlService {
         int unreviewed=result.path("unreviewedCount").asInt(0);
         if(unreviewed>0)out.put("unreviewedCount",Math.min(20,unreviewed));
         return out.isEmpty()?null:out;
+    }
+    private void copyNames(JsonNode from,ObjectNode to,String field){
+        if(!from.path(field).isArray()||from.path(field).isEmpty())return;
+        var names=to.putArray(field);
+        for(JsonNode name:from.path(field))if(name.isTextual()&&names.size()<3)names.add(limit(name.asText(),160));
+    }
+    /** 재시도 지시(정해진 다섯 가지)만 옮긴다. */
+    private void copyOrders(JsonNode from,ObjectNode to){
+        to.put("waitSeconds",Math.max(0,Math.min(30,from.path("waitSeconds").asInt())));
+        for(String field:List.of("fromOtherScreen","openLink","ignoreLoading"))to.put(field,from.path(field).asBoolean(false));
+        copyNames(from,to,"openFirst");
+    }
+    /** LLM 의 지시와 수집기가 실제로 한 일(펼친 메뉴, 찾지 못한 메뉴, 링크로 열기, 로딩 표시 무시). */
+    void copyInstructions(JsonNode from,ObjectNode to){
+        if(from.path("instructions").isObject())copyOrders(from.path("instructions"),to.putObject("instructions"));
+        copyNames(from,to,"opened"); copyNames(from,to,"notOpened");
+        for(String field:List.of("linkOpened","loadingIgnored"))if(from.path(field).asBoolean(false))to.put(field,true);
     }
     /** review: 이상 항목을 받아 LLM 검토를 뒤에서 시작한다. review-result: 끝났으면 판정을 돌려준다. */
     private ObjectNode review(UUID agent,UUID job,UUID token,String event,JsonNode body){
@@ -503,6 +526,8 @@ public class RemoteCrawlService {
                 return mapper.createObjectNode().put("reviewing",false).put("error",skip);
             int wait=ready==null?DEFAULT_REVIEW_WAIT:Math.max(60,Math.min(870,ready.path("waitSeconds").asInt(DEFAULT_REVIEW_WAIT)));
             var payload=mapper.createObjectNode().put("product",limit(body.path("product").asText(""),200));
+            jdbc.queryForList("SELECT submission_id FROM playwright_crawl_jobs WHERE job_id=?",UUID.class,job).stream().findFirst()
+                .flatMap(knowledge::prefixText).ifPresent(text->payload.put("knowledge",text));
             payload.set("items",items);
             reviews.put(job,CompletableFuture.supplyAsync(()->callReview(payload,wait),reviewer));
             return mapper.createObjectNode().put("reviewing",true).put("waitSeconds",wait+10);
@@ -561,11 +586,11 @@ public class RemoteCrawlService {
             var verdicts=out.putArray("verdicts");
             for(JsonNode item:answer.path("verdicts")){
                 if(!REVIEW_VERDICTS.contains(item.path("verdict").asText())||verdicts.size()>=20)continue;
-                verdicts.addObject().put("id",limit(item.path("id").asText(""),40)).put("verdict",item.path("verdict").asText())
-                    .put("reason",limit(item.path("reason").asText(""),400)).put("waitSeconds",Math.max(0,Math.min(30,item.path("waitSeconds").asInt())))
-                    .put("fromOtherScreen",item.path("fromOtherScreen").asBoolean());
+                copyOrders(item,verdicts.addObject().put("id",limit(item.path("id").asText(""),40)).put("verdict",item.path("verdict").asText())
+                    .put("reason",limit(item.path("reason").asText(""),400)));
             }
             if(answer.path("usage").isObject())out.set("usage",answer.path("usage"));
+            if(answer.path("knowledge").asBoolean(false))out.put("knowledge",true);
             if(answer.path("model").asText("").matches(REVIEW_MODEL))out.put("model",answer.path("model").asText());
             return out;
         }catch(InterruptedException interrupted){Thread.currentThread().interrupt();return out.put("error","REVIEW_UNAVAILABLE");}
@@ -611,6 +636,7 @@ public class RemoteCrawlService {
                 var clean=mapper.createObjectNode().put("by",review.path("by").asText()).put("verdict",review.path("verdict").asText()).put("reason",limit(review.path("reason").asText(""),400));
                 if(review.path("model").asText("").matches(REVIEW_MODEL))clean.put("model",review.path("model").asText());
                 if(Set.of("RESOLVED","STILL_FAILING").contains(review.path("retryResult").asText()))clean.put("retryResult",review.path("retryResult").asText());
+                copyInstructions(review,clean);
                 node.set("review",clean);
             } else node.remove("review");
         }

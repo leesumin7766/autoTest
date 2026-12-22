@@ -11,8 +11,10 @@ export type BrowserCheck = { jobId: string; status: 'QUEUED' | 'RUNNING' | 'COMP
   hasTrace?: boolean
   result?: { httpStatus: number; elapsedMs: number; loginVerified: boolean; blockedHost?: string; sessionCaptured?: boolean; finalUrl?: string
     login?: { outcome: string; authStatus: number; elapsedMs: number; path?: string } } }
-type Review = { by: 'LLM' | 'CLAUDE' | 'RECHECK'; model?: string; verdict: string; kind: string; reason: string; retryResult?: string; path: string[] }
-type Job = BrowserCheck & { createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; reviews?: Review[]; reviewUsage?: {input:number;output:number;cacheRead:number;cacheWrite:number}; reviewError?: string; unreviewedCount?: number; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
+type Review = { by: 'LLM' | 'CLAUDE' | 'RECHECK'; model?: string; verdict: string; kind: string; reason: string; retryResult?: string; path: string[]
+  instructions?: { waitSeconds: number; fromOtherScreen: boolean; openFirst?: string[]; openLink: boolean; ignoreLoading: boolean }
+  opened?: string[]; notOpened?: string[]; linkOpened?: boolean; loadingIgnored?: boolean }
+type Job = BrowserCheck & { createdAt?: string; updatedAt?: string; elapsedMs?: number; resumeAvailable?: boolean; crawlResult?: { collectionLanguage?: {status:string;detected:string;switched:boolean}; skipped?: SkippedMenu[]; resumedFrom?: string; preservedCount?: number; unresolvedCount?: number; progress?: {stage: string; current: string; remaining: number}; reviews?: Review[]; reviewUsage?: {input:number;output:number;cacheRead:number;cacheWrite:number}; reviewError?: string; reviewKnowledge?: boolean; unreviewedCount?: number; incompleteCount: number; navigationFailureCount: number; noChangeCount: number; uniqueScreenCount: number } }
 type Page = { pageIndex: number; url: string; title: string; screenState?: { screenKey?: string; readiness?: string; frames?: unknown[] }; transition?: { menuKey?: string; menuPath?: string[]; outcome?: string; review?: { verdict: string; reason: string } } }
 type View = { job: Job | null; pages: Page[]; checks?: Partial<Record<CheckType, BrowserCheck>> }
 export type CheckType = 'CONNECTION' | 'LOGIN'
@@ -62,15 +64,28 @@ function ReviewReadinessBox({ readiness, busy, onWarmup, accepted, onAccept }: {
       LLM 검토 없이 수집합니다. 판단하지 못한 항목은 ‘LLM 미검증’으로 저장됩니다.</label>}
   </div>
 }
-function ReviewList({ reviews, error, unreviewed }: { reviews: Review[]; error?: string; unreviewed?: number }) {
+/** What the LLM told the crawler to do on the retry, and which parts could not be done on the live screen. */
+function orderText(review: Review) {
+  const orders = review.instructions
+  if (!orders) return ''
+  const missing = new Set(review.notOpened || [])
+  return [
+    ...(orders.fromOtherScreen ? ['다른 화면에서 누르기'] : []),
+    ...(orders.openFirst || []).map(name => `‘${name}’ 먼저 펼치기${missing.has(name) ? '(화면에서 찾지 못함)' : (review.opened || []).length ? '' : '(펼칠 필요 없음)'}`),
+    ...(orders.openLink ? [`같은 이름의 링크로 열기${review.linkOpened ? '' : '(열지 못함)'}`] : []),
+    ...(orders.waitSeconds ? [`${orders.waitSeconds}초 더 기다리기`] : []),
+    ...(orders.ignoreLoading ? [`로딩 표시 무시${review.loadingIgnored ? '(화면이 그대로인 것을 확인)' : ''}`] : []),
+  ].join(' · ')
+}
+function ReviewList({ reviews, error, unreviewed, knowledge }: { reviews: Review[]; error?: string; unreviewed?: number; knowledge?: boolean }) {
   const llm = reviews.filter(review => review.by !== 'RECHECK').length
   return <details className="crawl-review-list" open={!!unreviewed || reviews.some(review => review.verdict === 'NO_RESPONSE' || review.verdict === 'UNKNOWN')}>
-    <summary>스스로 판단하지 못한 항목 검토 <span>{reviews.length}건{llm ? ` · LLM ${llm}건` : ''}{unreviewed ? ` · LLM 미검증 ${unreviewed}건` : ''}</span></summary>
+    <summary>스스로 판단하지 못한 항목 검토 <span>{reviews.length}건{llm ? ` · LLM ${llm}건` : ''}{unreviewed ? ` · LLM 미검증 ${unreviewed}건` : ''}{knowledge ? ' · 제품 지식 참고' : ''}</span></summary>
     {(error || unreviewed) && <p className="error-copy">{error ? `${reviewErrors[error] || `LLM 검토를 받지 못했습니다 (${error})`}. ` : ''}{unreviewed ? `${unreviewed}건을 ‘LLM 미검증’으로 저장했습니다. 수집 화면은 보존되어 있고, 해당 메뉴는 미완료로 남습니다.` : '해당 항목은 미완료로 남겨 두었습니다.'}</p>}
     <ul>{reviews.map((review, index) => <li key={index}>
       <strong>{review.path.join(' → ') || '시작 화면'}</strong>
       <span className={`review-verdict review-${review.verdict.toLowerCase()}`}>{review.by === 'RECHECK' ? '다시 확인해 정상' : `LLM${review.model ? `(${review.model})` : ''}: ${reviewLabels[review.verdict] || review.verdict}`}{review.retryResult === 'RESOLVED' && review.by !== 'RECHECK' ? ' → 다시 시도해 성공' : review.retryResult === 'STILL_FAILING' ? ' → 다시 시도했지만 실패' : ''}</span>
-      <small>{review.reason}</small></li>)}</ul>
+      <small>{review.reason}</small>{orderText(review) && <small>LLM 지시: {orderText(review)}</small>}</li>)}</ul>
   </details>
 }
 
@@ -251,7 +266,7 @@ export const RemoteCrawlPanel = forwardRef<BrowserExecutionHandle, Props>(functi
     {view.job?.errorCode && <p className="error-copy" role="alert">{browserCheckMessage(view.job.errorCode,view.job.result?.blockedHost)}</p>}
     {view.job?.crawlResult?.collectionLanguage&&<p role="status">수집 언어: {view.job.crawlResult.collectionLanguage.detected==='ko'?'한국어':view.job.crawlResult.collectionLanguage.detected==='en'?'영어':'확인되지 않음'} · {view.job.crawlResult.collectionLanguage.status==='KOREAN_CONFIRMED'?'한국어 우선 설정 확인':view.job.crawlResult.collectionLanguage.status==='LEGACY_RESUME'?'기존 수집 설정 유지 · 한국어 우선 적용은 새 수집에서 시작하세요':view.job.crawlResult.collectionLanguage.status==='RESUME_PRESERVED'?'이전 수집 언어 유지':'한국어 전환을 확인하지 못해 현재 언어로 수집했습니다'}</p>}
     {!!view.job?.crawlResult?.skipped?.length && <SkippedMenuRetry key={`retry-${view.job.jobId}`} items={view.job.crawlResult.skipped} disabled={busy || active || !view.job.resumeAvailable || (mode === 'REMOTE' && !online.length)} onRetry={async (menuKeys,scope) => { await action(async () => {const clicked=Date.now();setStartingAt(clicked);try{const next=await request(`${base}/${view.job!.jobId}/retry`,{method:'POST',body:JSON.stringify({menuKeys,scope,executionMode:mode,agentId:mode==='REMOTE'?selected||null:null})});if(next.job){const clock={start:clicked};starts.current.set(next.job.jobId,clock);storeClock(next.job.jobId,clock);}setView(next);}finally{setStartingAt(null)}await refresh()}) }} />}
-    {!!(view.job?.crawlResult?.reviews?.length || view.job?.crawlResult?.reviewError || view.job?.crawlResult?.unreviewedCount) && <ReviewList reviews={view.job!.crawlResult!.reviews || []} error={view.job!.crawlResult!.reviewError} unreviewed={view.job!.crawlResult!.unreviewedCount} />}
+    {!!(view.job?.crawlResult?.reviews?.length || view.job?.crawlResult?.reviewError || view.job?.crawlResult?.unreviewedCount) && <ReviewList reviews={view.job!.crawlResult!.reviews || []} error={view.job!.crawlResult!.reviewError} unreviewed={view.job!.crawlResult!.unreviewedCount} knowledge={view.job!.crawlResult!.reviewKnowledge} />}
     {view.job?.status === 'COMPLETED' && view.job.crawlResult && (view.job.crawlResult.navigationFailureCount > 0 || view.job.crawlResult.incompleteCount > 0 || view.job.crawlResult.noChangeCount > 0 || view.job.stopReason !== 'DONE') &&
       <p className="error-copy" role="status">수집이 종료됐지만 전체 메뉴 확인은 완료되지 않았습니다. 실패·미방문 항목을 검토한 후 메뉴트리를 작성하세요.</p>}
     {view.job && view.pages.length > 0 && <CapturedMenuTreePanel key={view.job.jobId} base={base} jobId={view.job.jobId}

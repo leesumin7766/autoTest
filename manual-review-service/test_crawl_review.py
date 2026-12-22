@@ -33,10 +33,29 @@ class CrawlReviewTest(unittest.TestCase):
             {'id': 'a1', 'verdict': 'EXPECTED', 'reason': '현재 화면 메뉴', 'waitSeconds': 20, 'fromOtherScreen': True},
             {'id': 'zz', 'verdict': 'NO_RESPONSE', 'reason': '', 'waitSeconds': 0, 'fromOtherScreen': False}]})
         self.assertEqual([a['id'] for a in answers], ['a1', 'a2'])
-        self.assertEqual(answers[0], {'id': 'a1', 'verdict': 'EXPECTED', 'reason': '현재 화면 메뉴', 'waitSeconds': 0, 'fromOtherScreen': False})
+        self.assertEqual(answers[0], {'id': 'a1', 'verdict': 'EXPECTED', 'reason': '현재 화면 메뉴', 'waitSeconds': 0, 'fromOtherScreen': False,
+                                      'openFirst': [], 'openLink': False, 'ignoreLoading': False}, 'instructions only come with RETRY')
         self.assertEqual(answers[1]['verdict'], 'UNKNOWN')
         retry = cr.verdicts(request, {'verdicts': [{'id': 'a2', 'verdict': 'RETRY', 'reason': '로딩', 'waitSeconds': 99, 'fromOtherScreen': True}]})
         self.assertEqual((retry[1]['waitSeconds'], retry[1]['fromOtherScreen']), (30, True))
+
+    def test_retry_instructions_are_limited_to_the_fixed_set(self):
+        request = cr.clean({'items': [item()]})
+        answer = cr.verdicts(request, {'verdicts': [{'id': 'a1', 'verdict': 'RETRY', 'reason': 'r', 'waitSeconds': 5, 'fromOtherScreen': False,
+            'openFirst': [' 통계 ', '통계', '', 7, 'a', 'b', 'c'], 'openLink': 'yes', 'ignoreLoading': True, 'url': 'https://evil.example/'}]})[0]
+        self.assertEqual(answer['openFirst'], ['통계', 'a', 'b'])
+        self.assertEqual((answer['openLink'], answer['ignoreLoading']), (False, True))
+        self.assertNotIn('url', answer)
+
+    def test_knowledge_goes_first_and_a_shared_screen_is_sent_once(self):
+        same = {'bodyExcerpt': '메인 화면', 'visibleMenus': ['통계'], 'openers': ['통계']}
+        request = cr.clean({'product': 'p', 'knowledge': '[제품 지식] 통계 > 접속통계', 'items': [item(**same), item(id='a2', **same), item(id='a3', bodyExcerpt='다른 화면')]})
+        blocks = cr.content(request)
+        self.assertEqual(blocks[0]['text'], '[제품 지식] 통계 > 접속통계')
+        self.assertEqual([b['type'] for b in blocks], ['text', 'text', 'text', 'image', 'text', 'text', 'image'], 'a2 reuses the screenshot of a1')
+        self.assertIn('"sameScreenAs": "a1"', blocks[4]['text'])
+        self.assertNotIn('메인 화면', blocks[4]['text'])
+        self.assertNotIn('제품 지식', cr.content(cr.clean({'items': [item()]}))[0]['text'], 'no empty knowledge block')
 
     def test_mock_call_sends_images_and_returns_unknown(self):
         with mock.patch.dict('os.environ', {'MANUAL_REVIEW_CLAUDE_MODE': 'mock'}):

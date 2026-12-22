@@ -25,8 +25,13 @@ async function observe(page, policy) {
       const data = await frame.evaluate(() => {
         const visible = node => { const r = node.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'; };
         const clean = text => (text || '').trim().replace(/\s+/g, ' ');
+        // role=progressbar without a value is also used for plain bar charts (0 %, no animation): only a moving one means loading.
+        const moving = node => Boolean(node.querySelector('animate,animateTransform')) || node.getAnimations({ subtree: true })
+          .some(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations === Infinity);
+        const loadingMark = node => node.getAttribute('aria-busy') === 'true' || !node.matches('[role="progressbar"]')
+          || node.matches('.spinner,.pf-v6-c-spinner,.pf-v5-c-spinner,.loading-mask,.loading-overlay') || moving(node);
         const blockers = [...document.querySelectorAll('[aria-busy="true"],[role="progressbar"]:not([aria-valuenow]),.spinner,.pf-v6-c-spinner,.pf-v5-c-spinner,.loading-mask,.loading-overlay')]
-          .filter(node => visible(node) && (node.getAttribute('aria-busy') === 'true' || node.getBoundingClientRect().height >= 24))
+          .filter(node => visible(node) && loadingMark(node) && (node.getAttribute('aria-busy') === 'true' || node.getBoundingClientRect().height >= 24))
           .map(node => node.getAttribute('aria-label') || node.getAttribute('role') || 'loading').slice(0, 10);
         const headings = [...document.querySelectorAll('main h1,main h2,[role="main"] h1,[role="main"] h2,h1')].filter(visible).map(node => clean(node.innerText).slice(0, 160)).slice(0, 20);
         const selected = [...document.querySelectorAll('[aria-selected="true"],[aria-current="page"],nav .active,nav .pf-m-current')].filter(visible).map(node => clean(node.innerText).slice(0, 160)).slice(0, 30);
@@ -43,9 +48,13 @@ async function observe(page, policy) {
   return frames;
 }
 
-async function waitForScreen(page, policy, end) {
-  let previous = '', stableSince = 0, frames = [];
+// ignoreLoading (asked by the LLM): a loading mark that never goes away is accepted, but only after everything
+// on the screen, text included, stayed exactly the same for IGNORE_STABLE_MS.
+const IGNORE_STABLE_MS = 5000;
+async function waitForScreen(page, policy, end, { ignoreLoading = false } = {}) {
+  let previous = '', stableSince = 0, frames = [], content = '';
   const began = Date.now();
+  let sameSince = began;
   while (Date.now() < end) {
     if(page.url().startsWith('chrome-error:'))return {frames:[],readiness:'LOAD_TIMEOUT',waitedMs:Date.now()-began};
     frames = await observe(page, policy);
@@ -53,14 +62,19 @@ async function waitForScreen(page, policy, end) {
       // Ignore live counters while still noticing a substantially changing layout.
       size: Math.floor(frame.bodyText.length / 100), elements: frame.elements.length })));
     const waitingForFrame = frames.some(frame => frame.pendingFrames) && frames.length < 2;
-    const ready = frames.length > 0 && !waitingForFrame && frames.every(frame => frame.ready && !frame.blockers.length);
+    const text = hash(frames.map(frame => [frame.rawUrl, frame.bodyText, frame.elements.length]));
+    if (text !== content) { content = text; sameSince = Date.now(); }
+    const shown = frames.length > 0 && !waitingForFrame && frames.every(frame => frame.ready);
+    const ready = shown && frames.every(frame => !frame.blockers.length);
+    if (ignoreLoading && shown && !ready && Date.now() - sameSince >= IGNORE_STABLE_MS)
+      return { frames, readiness: 'READY', waitedMs: Date.now() - began, loadingIgnored: true };
     if (ready && signature === previous) {
       if (Date.now() - stableSince >= 1000 && Date.now() - began >= 1500) return { frames, readiness: 'READY', waitedMs: Date.now() - began };
     } else stableSince = Date.now();
     previous = signature;
     await new Promise(resolve => setTimeout(resolve, Math.min(250, Math.max(1, end - Date.now()))));
   }
-  return { frames, readiness: 'LOAD_TIMEOUT', waitedMs: Date.now() - began };
+  return { frames, readiness: 'LOAD_TIMEOUT', waitedMs: Date.now() - began, stableMs: Date.now() - sameSince };
 }
 
 function screenState(result) {
