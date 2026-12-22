@@ -13,6 +13,7 @@ import { MenuTcPanel } from './MenuTcPanel'
 import { TestExecutionPanel } from './TestExecutionPanel'
 import { ExecutionReviewPanel } from './ExecutionReviewPanel'
 import { ManualReviewPanel } from './ManualReviewPanel'
+import { ProductKnowledgePanel } from './ProductKnowledgePanel'
 import { PreflightWarningDetails, type PreflightDiagnostics, type PreflightWarning } from './PreflightWarningDetails'
 
 type Role = 'CONSULTATION' | 'AGREEMENT' | 'FUNCTION_LIST' | 'MANUAL' | 'PRODUCT_INFO' | 'PRODUCT_DESCRIPTION'
@@ -738,6 +739,7 @@ function App({ memberId, sessionControls }: { memberId: string; sessionControls:
             {validating && <p className="document-progress"><span className="spinner" aria-hidden="true" /> Jev에서 문서 가독성과 동일 제품 여부를 확인하고 있습니다.</p>}
           </div>
         )}
+        {submissionId && <ProductKnowledgePanel submissionId={submissionId} deliveryStatus={aiDelivery.status} />}
         {!submissionId && <p className="response-empty">문서를 등록하면 업로드 상태와 Jev 검증 결과가 여기에 표시됩니다.</p>}
           </TabsContent>
           <TabsContent value="diagnostics">

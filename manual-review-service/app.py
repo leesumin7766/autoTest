@@ -26,6 +26,7 @@ import crawl_review
 import tc_plan
 import regression
 import llm_models
+import product_knowledge
 from review import review_blocks, lifecycle_check, load_catalog, ReviewFailure
 from tasks import TaskRuntime, Cancelled, Busy
 
@@ -547,6 +548,19 @@ def regression_document_check(body: dict):
         raise HTTPException(422, str(error))
     except cc.ClaudeError as error:
         raise HTTPException(CLAUDE_STATUS.get(error.code, 503), error.code)
+
+
+@app.post('/product-knowledge', dependencies=[Depends(internal)])
+def product_knowledge_call(body: dict):
+    """01 자료 등록 직후: 등록 자료를 로컬 LLM이 읽어 시험별 제품 지식을 만든다. 저장은 호출한 쪽(TMS)이 한다. 오래 걸린다(조각당 수 분)."""
+    try:
+        return product_knowledge.build(body)
+    except product_knowledge.KnowledgeInputError as error:
+        raise HTTPException(422, str(error))
+    except cc.ClaudeError as error:
+        raise HTTPException(CLAUDE_STATUS.get(error.code, 503), error.code)
+    except ValueError:
+        raise HTTPException(503, 'LLM_NOT_CONFIGURED') from None
 
 
 @app.get('/llm-models', dependencies=[Depends(internal)])

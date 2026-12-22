@@ -467,3 +467,16 @@
 .review-readiness p { margin: 0; }
 .review-readiness.review-ready { border-color: #86efac; background: #f0fdf4; }
 .review-readiness.review-not-ready { border-color: #fcd34d; background: #fffbeb; }
+.product-knowledge { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 10px; padding: 10px 12px; border-left: 2px solid #aab7ae; background: #fff; color: #4b5563; font-size: 13px; }
+.product-knowledge-ready { border-color: #4b987e; }
+.product-knowledge-running, .product-knowledge-queued, .product-knowledge-outdated { border-color: #a66a1c; }
+.product-knowledge-failed { border-color: #b34e3d; }
+.product-knowledge .document-progress { flex-basis: 100%; margin: 0; }
+.product-knowledge-detail { flex-basis: 100%; }
+.product-knowledge-detail summary { cursor: pointer; color: #3d765d; }
+.product-knowledge-detail h4 { margin: 10px 0 4px; font-size: 13px; }
+.product-knowledge-detail h4 span { color: #6b7280; font-weight: 400; }
+.product-knowledge-detail ul { margin: 0; padding-left: 18px; }
+.product-knowledge-detail li { display: flex; flex-direction: column; gap: 1px; margin-bottom: 6px; list-style: disc; }
+.product-knowledge-detail li span { color: #374151; }
+.product-knowledge-detail li small { color: #6b7280; overflow-wrap: anywhere; }
