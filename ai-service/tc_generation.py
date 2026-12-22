@@ -195,7 +195,7 @@ def make_plan(body):
     messages = [{"role": "system", "content": INSTRUCTIONS},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
     overhead = len(json.dumps(messages, ensure_ascii=False).encode()) + len(json.dumps(llm_schema()).encode())
-    budget = int(os.getenv("OLLAMA_NUM_CTX", "8192")) - int(os.getenv("TC_OLLAMA_NUM_PREDICT", "1024")) - 512
+    budget = int(os.getenv("OLLAMA_NUM_CTX", "32768")) - int(os.getenv("TC_OLLAMA_NUM_PREDICT", "1024")) - 512
     width = min(int(os.getenv("TC_MAX_CHUNK_BYTES", "8000")), budget - overhead - 700)
     if width < 256:
         raise ValueError("TC_INPUT_BUDGET_INSUFFICIENT")
